@@ -93,6 +93,16 @@ export function formatDate(
 	return dateFull.format(date);
 }
 
+export function periodEndDate(iso: string, frequency: Frequency): string {
+	if (frequency === "daily") return iso.slice(0, 10);
+	const start = parseIsoDate(iso);
+	const months = frequency === "monthly" ? 1 : 3;
+	const end = new Date(
+		Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + months, 0),
+	);
+	return end.toISOString().slice(0, 10);
+}
+
 export function formatTimestampWib(iso: string): string {
 	const date = new Date(iso);
 	if (Number.isNaN(date.getTime())) return iso;

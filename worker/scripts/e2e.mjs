@@ -336,6 +336,18 @@ async function main() {
 			).status,
 			400,
 		);
+		const badTimestamp = structuredClone(startPayload);
+		badTimestamp.series[0].updated_at = "2026-02-30T00:00:00Z";
+		assert.equal(
+			(
+				await fetch(`${base}/api/sync/start`, {
+					method: "POST",
+					headers: authHeaders(),
+					body: JSON.stringify(badTimestamp),
+				})
+			).status,
+			400,
+		);
 		const badDate = structuredClone(startPayload);
 		badDate.counts.observations = 999999;
 		assert.equal(

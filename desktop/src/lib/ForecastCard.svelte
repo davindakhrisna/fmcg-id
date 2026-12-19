@@ -8,6 +8,7 @@ import {
 	formatValue,
 	frequencyHorizonLabel,
 	frequencyLabel,
+	periodEndDate,
 } from "../lib/format";
 import type { CalendarEvent } from "../lib/types";
 

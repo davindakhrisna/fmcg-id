@@ -55,3 +55,33 @@ def test_backup_cli(tmp_path: Path, capsys) -> None:
     assert '"series": 32' in capsys.readouterr().out
     assert main(["import", "--db", str(restored), "--in", str(backup_dir)]) == 1
     assert "backup failed" in capsys.readouterr().err
+
+
+def test_import_force_failure_preserves_existing_database(tmp_path: Path) -> None:
+    source = tmp_path / "source.duckdb"
+    run_seed(source, as_of=date(2026, 12, 19))
+    backup_dir = tmp_path / "backup"
+    export_database(source, backup_dir)
+    restored = tmp_path / "restored.duckdb"
+    import_database(restored, backup_dir)
+
+    corrupt_dir = tmp_path / "corrupt-backup"
+    corrupt_dir.mkdir()
+    (corrupt_dir / "load.sql").write_text(
+        "CREATE TABLE broken AS SELECT * FROM 'missing.parquet';\n"
+    )
+    with pytest.raises(duckdb.Error):
+        import_database(restored, corrupt_dir, force=True)
+
+    conn = duckdb.connect(str(restored), read_only=True)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM series").fetchone()[0] == 32
+        assert conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0] > 50_000
+    finally:
+        conn.close()
+    leftovers = [
+        path.name
+        for path in tmp_path.iterdir()
+        if ".restore-" in path.name or ".backup-" in path.name
+    ]
+    assert leftovers == []

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { axisTickStyle, buildChartModel } from "./chart";
 import { type SeriesBundle, summarizeSeries } from "./data";
-import { formatPctChange, formatValue } from "./format";
+import { formatPctChange, formatValue, periodEndDate } from "./format";
 import type { CalendarEvent, ForecastPoint } from "./types";
 
 function monthlyBundle(observationCount = 2): SeriesBundle {
@@ -119,5 +119,8 @@ describe("format and tick helpers", () => {
 		expect(axisTickStyle("daily", 200)).toBe("day");
 		expect(axisTickStyle("daily", 201)).toBe("tick");
 		expect(axisTickStyle("monthly", 30)).toBe("tick");
+		expect(periodEndDate("2027-01-01", "monthly")).toBe("2027-01-31");
+		expect(periodEndDate("2026-10-01", "quarterly")).toBe("2026-12-31");
+		expect(periodEndDate("2026-12-19", "daily")).toBe("2026-12-19");
 	});
 });

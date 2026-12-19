@@ -110,6 +110,7 @@ export function isValidDateString(value: string): boolean {
 
 export function isValidTimestamp(value: string): boolean {
 	if (!TIMESTAMP_RE.test(value)) return false;
+	if (!isValidDateString(value.slice(0, 10))) return false;
 	return !Number.isNaN(Date.parse(value));
 }
 

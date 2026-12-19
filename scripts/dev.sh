@@ -19,11 +19,14 @@ done
 
 mkdir -p "$ROOT/.cache"
 SYNC_URL="${FMCG_SYNC_URL:-http://127.0.0.1:8787}"
+SYNC_URL="${SYNC_URL%/}"
 WORKER_VARS="$ROOT/worker/.dev.vars"
 CREATED_VARS=0
 LOCAL_WORKER=0
-if [[ "$SYNC_URL" == "http://127.0.0.1:8787" || "$SYNC_URL" == "http://localhost:8787" ]]; then
+LOCAL_PORT=""
+if [[ "$SYNC_URL" =~ ^http://(localhost|127\.0\.0\.1):([0-9]+)$ ]]; then
 	LOCAL_WORKER=1
+	LOCAL_PORT="${BASH_REMATCH[2]}"
 fi
 
 if [[ ! -f "$WORKER_VARS" ]]; then
@@ -101,7 +104,7 @@ elif curl -sf "$SYNC_URL/" >/dev/null 2>&1; then
 	exit 1
 else
 	echo "→ menjalankan Cloudflare Worker lokal di $SYNC_URL"
-	(cd "$ROOT/worker" && exec npx wrangler dev --ip 127.0.0.1 --port 8787 --local >"$ROOT/.cache/worker.log" 2>&1) &
+	(cd "$ROOT/worker" && exec npx wrangler dev --ip 127.0.0.1 --port "$LOCAL_PORT" --local >"$ROOT/.cache/worker.log" 2>&1) &
 	WORKER_PID=$!
 	READY=0
 	for _ in $(seq 1 80); do
@@ -120,9 +123,12 @@ fi
 
 if [[ "${FMCG_SKIP_PUSH:-0}" != "1" && ("$LOCAL_WORKER" == "1" || "${FMCG_AUTO_PUSH:-0}" == "1") ]]; then
 	echo "→ push snapshot ringkas ke Worker"
-	(cd "$ROOT/sidecar" && uv run fmcg-snapshot --out "$ROOT/.cache/cloud-snapshot.json") >/dev/null
-	if ! node "$ROOT/scripts/push-snapshot.mjs" "$SYNC_URL" "$SYNC_TOKEN" "$ROOT/.cache/cloud-snapshot.json" >"$ROOT/.cache/push.log" 2>&1; then
-		echo "  peringatan: push awal gagal (lihat .cache/push.log); aplikasi tetap jalan." >&2
+	if (cd "$ROOT/sidecar" && uv run fmcg-snapshot --out "$ROOT/.cache/cloud-snapshot.json") >/dev/null; then
+		if ! node "$ROOT/scripts/push-snapshot.mjs" "$SYNC_URL" "$SYNC_TOKEN" "$ROOT/.cache/cloud-snapshot.json" >"$ROOT/.cache/push.log" 2>&1; then
+			echo "  peringatan: push awal gagal (lihat .cache/push.log); aplikasi tetap jalan." >&2
+		fi
+	else
+		echo "  peringatan: snapshot cloud gagal dibuat; aplikasi tetap jalan." >&2
 	fi
 elif [[ "${FMCG_SKIP_PUSH:-0}" != "1" ]]; then
 	echo "→ auto-push dilewati untuk Worker remote (set FMCG_AUTO_PUSH=1 atau pakai tombol Push snapshot)"

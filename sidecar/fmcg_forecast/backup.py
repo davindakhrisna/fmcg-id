@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -15,6 +16,11 @@ CLI_ERRORS = (OSError, TypeError, ValueError, RuntimeError, duckdb.Error)
 
 def _sql_path(path: Path) -> str:
     return str(path.resolve()).replace("'", "''")
+
+
+def _remove_database_files(path: Path) -> None:
+    for suffix in ("", ".wal", ".tmp"):
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
 
 
 def export_database(db_path: Path, out_dir: Path) -> dict[str, object]:
@@ -34,26 +40,50 @@ def import_database(
 ) -> dict[str, object]:
     if not in_dir.is_dir() or not (in_dir / "load.sql").is_file():
         raise FileNotFoundError(f"Direktori backup tidak valid: {in_dir}")
+    if db_path.exists() and not db_path.is_file():
+        raise ValueError(f"Target database bukan file: {db_path}")
     if db_path.exists() and db_path.stat().st_size > 0 and not force:
         raise RuntimeError(
             f"Database tujuan sudah ada: {db_path}. Gunakan --force untuk menimpa."
         )
-    if force:
-        for suffix in ("", ".wal", ".tmp"):
-            candidate = Path(f"{db_path}{suffix}")
-            if candidate.exists():
-                candidate.unlink()
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    with open_database(db_path) as conn:
-        conn.execute(f"IMPORT DATABASE '{_sql_path(in_dir)}'")
-        counts = {
-            "series": conn.execute("SELECT COUNT(*) FROM series").fetchone()[0],
-            "observations": conn.execute(
-                "SELECT COUNT(*) FROM observations"
-            ).fetchone()[0],
-            "forecasts": conn.execute("SELECT COUNT(*) FROM forecasts").fetchone()[0],
-        }
-    return {"db": str(db_path), "in": str(in_dir), "counts": counts}
+    staging = db_path.with_name(f".{db_path.name}.restore-{os.getpid()}")
+    backup = db_path.with_name(f".{db_path.name}.backup-{os.getpid()}")
+    _remove_database_files(staging)
+    _remove_database_files(backup)
+    try:
+        with open_database(staging) as conn:
+            conn.execute(f"IMPORT DATABASE '{_sql_path(in_dir)}'")
+            counts = {
+                "series": conn.execute("SELECT COUNT(*) FROM series").fetchone()[0],
+                "observations": conn.execute(
+                    "SELECT COUNT(*) FROM observations"
+                ).fetchone()[0],
+                "forecasts": conn.execute("SELECT COUNT(*) FROM forecasts").fetchone()[
+                    0
+                ],
+            }
+        existing_db = db_path.exists()
+        existing_wal = Path(f"{db_path}.wal").exists()
+        try:
+            if existing_db:
+                os.replace(db_path, backup)
+            if existing_wal:
+                os.replace(Path(f"{db_path}.wal"), Path(f"{backup}.wal"))
+            os.replace(staging, db_path)
+        except OSError:
+            if backup.exists():
+                os.replace(backup, db_path)
+            if Path(f"{backup}.wal").exists():
+                os.replace(Path(f"{backup}.wal"), Path(f"{db_path}.wal"))
+            raise
+        _remove_database_files(backup)
+        _remove_database_files(staging)
+        return {"db": str(db_path), "in": str(in_dir), "counts": counts}
+    except Exception:
+        _remove_database_files(staging)
+        _remove_database_files(backup)
+        raise
 
 
 def main(argv: list[str] | None = None) -> int:

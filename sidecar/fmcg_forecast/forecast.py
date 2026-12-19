@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import polars as pl
@@ -32,13 +32,23 @@ def add_months(ts: date, months: int) -> date:
     return date(index // 12, index % 12 + 1, 1)
 
 
-def future_periods(last_ts: date, frequency: str, count: int) -> list[date]:
+def future_periods(
+    last_ts: date, frequency: str, count: int, *, skip_weekends: bool = False
+) -> list[date]:
     if count < 1:
         raise ValueError("count must be positive")
     if frequency == "daily":
-        return [
-            date.fromordinal(last_ts.toordinal() + step) for step in range(1, count + 1)
-        ]
+        if not skip_weekends:
+            return [
+                last_ts + timedelta(days=step) for step in range(1, count + 1)
+            ]
+        periods: list[date] = []
+        cursor = last_ts
+        while len(periods) < count:
+            cursor += timedelta(days=1)
+            if cursor.weekday() < 5:
+                periods.append(cursor)
+        return periods
     if frequency == "monthly":
         anchor = date(last_ts.year, last_ts.month, 1)
         return [add_months(anchor, step) for step in range(1, count + 1)]
@@ -119,9 +129,18 @@ def run_forecast(
                 )
                 continue
             rows.reverse()
-            last_ts = _as_date(rows[-1][0])
+            observation_dates = [_as_date(row[0]) for row in rows]
+            last_ts = observation_dates[-1]
             values = [float(row[1]) for row in rows]
-            periods = future_periods(last_ts, frequency, horizon)
+            skip_weekends = False
+            if frequency == "daily":
+                recent = observation_dates[-min(len(observation_dates), 64) :]
+                skip_weekends = len(recent) >= 5 and all(
+                    item.weekday() < 5 for item in recent
+                )
+            periods = future_periods(
+                last_ts, frequency, horizon, skip_weekends=skip_weekends
+            )
             inputs.append((series_id, frequency, horizon, periods, values))
 
     generated_at = (

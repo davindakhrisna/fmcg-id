@@ -36,6 +36,12 @@ def test_future_periods_anchors_to_period_start() -> None:
         date(2026, 4, 1),
         date(2026, 7, 1),
     ]
+    assert future_periods(
+        date(2026, 12, 18), "daily", 2, skip_weekends=True
+    ) == [date(2026, 12, 21), date(2026, 12, 22)]
+    assert future_periods(
+        date(2026, 12, 16), "daily", 3, skip_weekends=True
+    ) == [date(2026, 12, 17), date(2026, 12, 18), date(2026, 12, 21)]
     with pytest.raises(ValueError):
         future_periods(date(2026, 1, 1), "weekly", 1)
 
@@ -191,3 +197,52 @@ def test_run_forecast_rejects_unknown_series(tmp_path: Path) -> None:
     run_seed(db_path, as_of=date(2026, 12, 19))
     with pytest.raises(ValueError, match="Unknown series"):
         run_forecast(db_path=db_path, series_ids=["does:not:exist"])
+
+
+def test_run_forecast_uses_trading_days_for_weekday_only_daily_series(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "trading.duckdb"
+    conn = duckdb.connect(str(db_path))
+    conn.execute(
+        "CREATE TABLE series (id VARCHAR, lens VARCHAR, frequency VARCHAR, title VARCHAR, "
+        "unit VARCHAR, source VARCHAR, category VARCHAR, updated_at VARCHAR)"
+    )
+    conn.execute("CREATE TABLE observations (series_id VARCHAR, ts DATE, value DOUBLE)")
+    conn.execute(
+        "INSERT INTO series VALUES ('b:TEST:harga', 'B', 'daily', 'Test', "
+        "'IDR/share', 'test', 'saham', '2026-12-19T00:00:00Z')"
+    )
+    trading_days: list[date] = []
+    cursor = date(2026, 12, 18)
+    while len(trading_days) < 140:
+        if cursor.weekday() < 5:
+            trading_days.append(cursor)
+        cursor -= __import__("datetime").timedelta(days=1)
+    trading_days.reverse()
+    conn.executemany(
+        "INSERT INTO observations VALUES ('b:TEST:harga', ?, ?)",
+        [(day, 1000.0 + index) for index, day in enumerate(trading_days)],
+    )
+    conn.close()
+
+    monkeypatch.setattr("fmcg_forecast.forecast.TimesFmOnnx", FakeModel)
+    summary = run_forecast(db_path=db_path, model_path=tmp_path / "unused.onnx")
+    assert summary["points"] == 30
+    conn = duckdb.connect(str(db_path), read_only=True)
+    try:
+        dates = [
+            row[0]
+            for row in conn.execute("SELECT ts FROM forecasts ORDER BY ts").fetchall()
+        ]
+        assert all(day.weekday() < 5 for day in dates)
+        assert dates[0] == date(2026, 12, 21)
+        cursor = date(2026, 12, 21)
+        expected: list[date] = []
+        while len(expected) < 30:
+            if cursor.weekday() < 5:
+                expected.append(cursor)
+            cursor += __import__("datetime").timedelta(days=1)
+        assert dates == expected
+    finally:
+        conn.close()
