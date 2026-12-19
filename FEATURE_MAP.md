@@ -129,7 +129,7 @@ nix develop -c bash -c 'cd desktop && npx tauri build --debug --no-bundle'
 ## Tests
 
 - `worker/scripts/e2e.mjs`: chunked sync/validation/isolation/supersede, OAuth PKCE/resource/scope/revocation/family reuse, MCP tools/protocol/origin/body limits, CORS, login lockout.
-- `sidecar/tests/`: 52 pytest tests covering model integrity/real ONNX, forecast dates/trading days/short series, seed rollback/force, snapshot compaction/preflight, ingestion, calendar, backup restore/rollback, DB retries, CLI.
+- `sidecar/tests/`: 53 pytest tests covering model integrity/real ONNX, forecast dates/trading days/short series, seed rollback/force, snapshot compaction/preflight, ingestion, calendar, backup restore/rollback, DB retries, CLI.
 - `desktop/src/lib/*.test.ts`: vitest coverage for chart event bucketing, horizon events, period math, series summary, sparklines, cloud freshness states.
 - `desktop/src-tauri/src/main.rs` tests: DuckDB queries, payload contract, cloud compaction, timeout + descendant kill, single-flight guard.
 
