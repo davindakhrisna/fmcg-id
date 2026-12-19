@@ -21,6 +21,10 @@ mkdir -p "$ROOT/.cache"
 SYNC_URL="${FMCG_SYNC_URL:-http://127.0.0.1:8787}"
 WORKER_VARS="$ROOT/worker/.dev.vars"
 CREATED_VARS=0
+LOCAL_WORKER=0
+if [[ "$SYNC_URL" == "http://127.0.0.1:8787" || "$SYNC_URL" == "http://localhost:8787" ]]; then
+	LOCAL_WORKER=1
+fi
 
 if [[ ! -f "$WORKER_VARS" ]]; then
 	umask 077
@@ -37,7 +41,7 @@ fi
 read_var() {
 	awk -v key="$1" 'index($0, key "=") == 1 { sub(/^[^=]*=/, ""); value = $0 } END { print value }' "$WORKER_VARS"
 }
-SYNC_TOKEN="$(read_var SYNC_TOKEN)"
+SYNC_TOKEN="${FMCG_SYNC_TOKEN:-$(read_var SYNC_TOKEN)}"
 OWNER_PASSWORD="$(read_var OWNER_PASSWORD)"
 if [[ -z "$SYNC_TOKEN" || -z "$OWNER_PASSWORD" ]]; then
 	echo "worker/.dev.vars harus berisi SYNC_TOKEN dan OWNER_PASSWORD." >&2
@@ -72,8 +76,10 @@ if [[ "${FMCG_SKIP_FORECAST:-0}" != "1" ]]; then
 	fi
 fi
 
-echo "→ migrasi D1 lokal"
-(cd "$ROOT/worker" && npx wrangler d1 migrations apply fmcg-id --local >/dev/null)
+if [[ "$LOCAL_WORKER" == "1" ]]; then
+	echo "→ migrasi D1 lokal"
+	(cd "$ROOT/worker" && npx wrangler d1 migrations apply fmcg-id --local >/dev/null)
+fi
 
 WORKER_PID=""
 cleanup() {
@@ -87,6 +93,9 @@ trap cleanup EXIT INT TERM
 
 if curl -sf "$SYNC_URL/" 2>/dev/null | grep -q '"name":"fmcg-id"'; then
 	echo "→ Worker fmcg-id sudah aktif di $SYNC_URL"
+elif [[ "$LOCAL_WORKER" == "0" ]]; then
+	echo "Worker remote di $SYNC_URL tidak merespons sebagai fmcg-id. Cek koneksi, URL, dan status deploy." >&2
+	exit 1
 elif curl -sf "$SYNC_URL/" >/dev/null 2>&1; then
 	echo "Port di $SYNC_URL dipakai layanan lain (bukan fmcg-id). Hentikan dulu atau set FMCG_SYNC_URL." >&2
 	exit 1
@@ -109,22 +118,28 @@ else
 	fi
 fi
 
-if [[ "${FMCG_SKIP_PUSH:-0}" != "1" ]]; then
+if [[ "${FMCG_SKIP_PUSH:-0}" != "1" && ("$LOCAL_WORKER" == "1" || "${FMCG_AUTO_PUSH:-0}" == "1") ]]; then
 	echo "→ push snapshot ringkas ke Worker"
 	(cd "$ROOT/sidecar" && uv run fmcg-snapshot --out "$ROOT/.cache/cloud-snapshot.json") >/dev/null
 	if ! node "$ROOT/scripts/push-snapshot.mjs" "$SYNC_URL" "$SYNC_TOKEN" "$ROOT/.cache/cloud-snapshot.json" >"$ROOT/.cache/push.log" 2>&1; then
 		echo "  peringatan: push awal gagal (lihat .cache/push.log); aplikasi tetap jalan." >&2
 	fi
+elif [[ "${FMCG_SKIP_PUSH:-0}" != "1" ]]; then
+	echo "→ auto-push dilewati untuk Worker remote (set FMCG_AUTO_PUSH=1 atau pakai tombol Push snapshot)"
 fi
 
 echo ""
 echo "FMCG ID siap:"
 echo "  Worker MCP   : $SYNC_URL/mcp"
 echo "  OAuth login  : $SYNC_URL/oauth/authorize"
-if [[ "$CREATED_VARS" == "1" ]]; then
-	echo "  Owner pass   : $OWNER_PASSWORD (tersimpan di worker/.dev.vars)"
+if [[ "$LOCAL_WORKER" == "1" ]]; then
+	if [[ "$CREATED_VARS" == "1" ]]; then
+		echo "  Owner pass   : $OWNER_PASSWORD (tersimpan di worker/.dev.vars)"
+	else
+		echo "  Owner pass   : lihat worker/.dev.vars"
+	fi
 else
-	echo "  Owner pass   : lihat worker/.dev.vars"
+	echo "  Owner pass   : gunakan secret OWNER_PASSWORD milik Worker remote"
 fi
 echo ""
 
