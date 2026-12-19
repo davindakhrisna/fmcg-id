@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { axisTickStyle, buildChartModel } from "./chart";
-import { type SeriesBundle, summarizeSeries } from "./data";
+import {
+	type SeriesBundle,
+	summarizeHorizonEvents,
+	summarizeSeries,
+} from "./data";
 import { formatPctChange, formatValue, periodEndDate } from "./format";
 import type { CalendarEvent, ForecastPoint } from "./types";
 
@@ -122,5 +126,22 @@ describe("format and tick helpers", () => {
 		expect(periodEndDate("2027-01-01", "monthly")).toBe("2027-01-31");
 		expect(periodEndDate("2026-10-01", "quarterly")).toBe("2026-12-31");
 		expect(periodEndDate("2026-12-19", "daily")).toBe("2026-12-19");
+	});
+});
+
+describe("forecast horizon calendar events", () => {
+	it("includes events after the start of the final monthly forecast period", () => {
+		const labels = summarizeHorizonEvents(
+			[
+				{ ts: "2026-12-25", kind: "nataru", label: "Natal" },
+				{ ts: "2026-12-25", kind: "payday", label: "Tanggal gajian" },
+				{ ts: "2027-01-25", kind: "payday", label: "Tanggal gajian" },
+				{ ts: "2027-02-05", kind: "nataru", label: "Di luar horizon" },
+			],
+			"2026-12-01",
+			"2027-01-01",
+			"monthly",
+		);
+		expect(labels).toEqual(["Natal", "2× gajian"]);
 	});
 });

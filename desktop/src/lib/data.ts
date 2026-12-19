@@ -1,7 +1,9 @@
-import { changeWindowLabel, changeWindowSteps } from "./format";
+import { changeWindowLabel, changeWindowSteps, periodEndDate } from "./format";
 import type {
+	CalendarEvent,
 	Dashboard,
 	ForecastPoint,
+	Frequency,
 	Observation,
 	SeriesMeta,
 } from "./types";
@@ -88,4 +90,27 @@ export function latestForecast(
 
 export function forecastGeneratedAt(bundle: SeriesBundle): string | null {
 	return bundle.forecast[0]?.generated_at ?? null;
+}
+
+export function summarizeHorizonEvents(
+	events: CalendarEvent[],
+	firstForecastTs: string,
+	lastForecastTs: string,
+	frequency: Frequency,
+): string[] {
+	const horizonEnd = periodEndDate(lastForecastTs, frequency);
+	const inRange = events.filter(
+		(event) => event.ts >= firstForecastTs && event.ts <= horizonEnd,
+	);
+	const named: string[] = [];
+	let paydays = 0;
+	for (const event of inRange) {
+		if (event.kind === "payday") {
+			paydays += 1;
+			continue;
+		}
+		if (!named.includes(event.label)) named.push(event.label);
+	}
+	if (paydays > 0) named.push(`${paydays}× gajian`);
+	return named;
 }

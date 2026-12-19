@@ -82,7 +82,6 @@ def import_database(
         return {"db": str(db_path), "in": str(in_dir), "counts": counts}
     except Exception:
         _remove_database_files(staging)
-        _remove_database_files(backup)
         raise
 
 

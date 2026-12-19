@@ -1,5 +1,8 @@
 <script lang="ts">
-import type { SeriesBundle } from "../lib/data";
+import {
+	type SeriesBundle,
+	summarizeHorizonEvents,
+} from "../lib/data";
 import {
 	formatDate,
 	formatPctChange,
@@ -8,7 +11,6 @@ import {
 	formatValue,
 	frequencyHorizonLabel,
 	frequencyLabel,
-	periodEndDate,
 } from "../lib/format";
 import type { CalendarEvent } from "../lib/types";
 
@@ -52,23 +54,16 @@ let ladder = $derived.by(() => {
 	};
 });
 
-let horizonEvents = $derived.by(() => {
-	if (!firstForecast || !lastForecast) return [];
-	const inRange = events.filter(
-		(event) => event.ts >= firstForecast.ts && event.ts <= lastForecast.ts,
-	);
-	const named: string[] = [];
-	let paydays = 0;
-	for (const event of inRange) {
-		if (event.kind === "payday") {
-			paydays += 1;
-			continue;
-		}
-		if (!named.includes(event.label)) named.push(event.label);
-	}
-	if (paydays > 0) named.push(`${paydays}× gajian`);
-	return named;
-});
+let horizonEvents = $derived(
+	firstForecast && lastForecast
+		? summarizeHorizonEvents(
+				events,
+				firstForecast.ts,
+				lastForecast.ts,
+				bundle.meta.frequency,
+			)
+		: [],
+);
 
 let modelFile = $derived(
 	firstForecast ? firstForecast.model.replace(/^timesfm-3\.0-onnx:/, "") : "",

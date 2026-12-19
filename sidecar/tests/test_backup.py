@@ -85,3 +85,40 @@ def test_import_force_failure_preserves_existing_database(tmp_path: Path) -> Non
         if ".restore-" in path.name or ".backup-" in path.name
     ]
     assert leftovers == []
+
+
+def test_import_swap_and_rollback_failure_preserves_backup(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import fmcg_forecast.backup as backup_module
+
+    source = tmp_path / "source.duckdb"
+    run_seed(source, as_of=date(2026, 12, 19))
+    backup_dir = tmp_path / "backup"
+    export_database(source, backup_dir)
+    restored = tmp_path / "restored.duckdb"
+    import_database(restored, backup_dir)
+
+    real_replace = backup_module.os.replace
+
+    def failing_replace(src, dst):
+        destination = str(dst)
+        source_path = str(src)
+        if destination == str(restored):
+            if ".backup-" in source_path:
+                raise OSError("simulated rollback failure")
+            raise OSError("simulated swap failure")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(backup_module.os, "replace", failing_replace)
+    with pytest.raises(OSError, match="simulated"):
+        import_database(restored, backup_dir, force=True)
+
+    backups = list(tmp_path.glob(".restored.duckdb.backup-*"))
+    assert len(backups) == 1
+    conn = duckdb.connect(str(backups[0]), read_only=True)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM series").fetchone()[0] == 32
+    finally:
+        conn.close()
+    assert list(tmp_path.glob(".restored.duckdb.restore-*")) == []
