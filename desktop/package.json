@@ -1,0 +1,30 @@
+{
+	"name": "fmcg-id-desktop",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "vite",
+		"build": "vite build",
+		"preview": "vite preview",
+		"tauri": "tauri",
+		"check": "svelte-check --no-tsconfig --output human",
+		"typecheck": "tsc --noEmit --strict --target ES2022 --module ESNext --moduleResolution Bundler --lib ES2022,DOM,DOM.Iterable --skipLibCheck --isolatedModules --verbatimModuleSyntax src/lib/types.ts src/lib/format.ts src/lib/data.ts src/lib/backend.ts src/lib/chart.ts vite.config.ts",
+		"test": "vitest run"
+	},
+	"dependencies": {
+		"@fontsource-variable/bricolage-grotesque": "^5.3.2",
+		"@fontsource-variable/instrument-sans": "^5.3.1",
+		"@fontsource/ibm-plex-mono": "^5.3.2",
+		"@tauri-apps/api": "^2.13.0",
+		"echarts": "^6.1.0"
+	},
+	"devDependencies": {
+		"@sveltejs/vite-plugin-svelte": "^7.3.3",
+		"@tauri-apps/cli": "^2.13.1",
+		"svelte": "^5.62.0",
+		"svelte-check": "^4.8.1",
+		"typescript": "^6.0.3",
+		"vite": "^8.4.4",
+		"vitest": "^5.1.2"
+	}
+}

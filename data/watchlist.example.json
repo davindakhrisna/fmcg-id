@@ -1,0 +1,16 @@
+[
+	{
+		"series_id": "c:sku:indomie-goreng-85g",
+		"title": "Indomie Goreng 85g",
+		"unit": "IDR/pcs",
+		"url": "https://contoh-toko.example/produk/indomie-goreng-85g",
+		"category": "SKU ritel"
+	},
+	{
+		"series_id": "c:sku:aqua-600ml",
+		"title": "Aqua 600ml",
+		"unit": "IDR/botol",
+		"url": "https://contoh-toko.example/produk/aqua-600ml",
+		"category": "SKU ritel"
+	}
+]

@@ -1,0 +1,1201 @@
+import { eq } from "drizzle-orm";
+import { type DrizzleD1Database, drizzle } from "drizzle-orm/d1";
+import { type Context, Hono } from "hono";
+import { oauthClients, oauthCodes, oauthTokens } from "./db/schema";
+import {
+	asString,
+	clientIp,
+	isRecord,
+	randomToken,
+	rateLimitHit,
+	rateLimitReset,
+	readLimitedBody,
+	sha256Base64url,
+	sha256Hex,
+	timingSafeEqual,
+} from "./security";
+import type { Env } from "./types";
+
+const ACCESS_TOKEN_TTL_SECONDS = 60 * 60;
+const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
+const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+const AUTH_CODE_TTL_SECONDS = 5 * 60;
+const SCOPE = "mcp:read";
+const LOGIN_LIMIT = 8;
+const LOGIN_WINDOW_SECONDS = 15 * 60;
+const REGISTER_LIMIT = 20;
+const REGISTER_WINDOW_SECONDS = 60 * 60;
+const TOKEN_LIMIT = 300;
+const TOKEN_WINDOW_SECONDS = 15 * 60;
+const MAX_CLIENTS = 100;
+const MAX_OAUTH_BODY_BYTES = 32 * 1024;
+
+type Db = DrizzleD1Database;
+type AppContext = Context<{ Bindings: Env }>;
+type HtmlStatus = 200 | 400 | 401 | 403 | 413 | 429 | 500;
+type Client = typeof oauthClients.$inferSelect;
+
+interface AuthorizeParams {
+	response_type: string;
+	client_id: string;
+	redirect_uri: string;
+	code_challenge: string;
+	code_challenge_method: string;
+	state: string;
+	scope: string;
+	resource: string;
+}
+
+interface AuthorizeContext {
+	clientName: string;
+	clientId: string;
+	clientCreatedAt: string;
+	redirectUri: string;
+	scope: string;
+	resource: string;
+	codeChallenge: string;
+	state: string;
+}
+
+export interface AuthInfo {
+	clientId: string;
+	familyId: string;
+	scope: string;
+	resource: string;
+}
+
+interface TokenPair {
+	access_token: string;
+	token_type: "Bearer";
+	expires_in: number;
+	refresh_token: string;
+	scope: string;
+}
+
+const HTML_SECURITY_HEADERS: ReadonlyArray<readonly [string, string]> = [
+	[
+		"Content-Security-Policy",
+		"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+	],
+	["X-Frame-Options", "DENY"],
+	["X-Content-Type-Options", "nosniff"],
+	["Referrer-Policy", "no-referrer"],
+	["Cache-Control", "no-store"],
+	["Pragma", "no-cache"],
+];
+
+function escapeHtml(value: string): string {
+	return value
+		.replace(/&/g, "&amp;")
+		.replace(/</g, "&lt;")
+		.replace(/>/g, "&gt;")
+		.replace(/"/g, "&quot;")
+		.replace(/'/g, "&#39;");
+}
+
+function requestOrigin(c: AppContext): string {
+	return (c.env.PUBLIC_BASE_URL ?? new URL(c.req.url).origin).replace(
+		/\/+$/,
+		"",
+	);
+}
+
+function canonicalResource(origin: string): string {
+	return `${origin}/mcp`;
+}
+
+function normalizeResource(origin: string, value: string): string | null {
+	if (!value) return canonicalResource(origin);
+	const trimmed = value.replace(/\/+$/, "");
+	if (trimmed === origin || trimmed === canonicalResource(origin)) {
+		return canonicalResource(origin);
+	}
+	return null;
+}
+
+function readAuthorizeParams(input: Record<string, unknown>): AuthorizeParams {
+	return {
+		response_type: asString(input.response_type),
+		client_id: asString(input.client_id),
+		redirect_uri: asString(input.redirect_uri),
+		code_challenge: asString(input.code_challenge),
+		code_challenge_method: asString(input.code_challenge_method),
+		state: asString(input.state),
+		scope: asString(input.scope),
+		resource: asString(input.resource),
+	};
+}
+
+function htmlResponse(
+	c: AppContext,
+	body: string,
+	status: HtmlStatus = 200,
+): Response {
+	for (const [name, value] of HTML_SECURITY_HEADERS) c.header(name, value);
+	return c.html(body, status);
+}
+
+function page(title: string, body: string): string {
+	return `<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)}</title>
+<style>
+:root { color-scheme: dark; --ink: #0d1411; --panel: #131d18; --line: #26362e; --paper: #f1ecdd; --muted: #93a297; --pandan: #b8f24a; --cabai: #ff6b4a; --kunyit: #f2b544; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: radial-gradient(circle at 20% 0%, #18271f 0%, var(--ink) 55%); color: var(--paper); font: 15px/1.5 ui-sans-serif, system-ui, sans-serif; padding: 24px; }
+main { width: 100%; max-width: 440px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 28px; box-shadow: 0 24px 60px rgb(0 0 0 / 0.35); }
+.brand { font-size: 12px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--pandan); font-weight: 700; }
+h1 { margin: 10px 0 8px; font-size: 26px; line-height: 1.15; letter-spacing: -0.02em; }
+p { margin: 0 0 16px; color: var(--muted); }
+strong { color: var(--paper); }
+.redirect { background: var(--ink); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; margin-bottom: 16px; font-size: 12px; color: var(--muted); }
+.redirect code { display: block; margin-top: 3px; color: var(--paper); word-break: break-all; }
+.warn { background: rgb(242 181 68 / 0.1); border: 1px solid rgb(242 181 68 / 0.32); color: #f4cd7e; padding: 9px 11px; border-radius: 9px; margin-bottom: 16px; font-size: 12.5px; }
+label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+input[type=password] { width: 100%; padding: 12px 14px; border-radius: 9px; border: 1px solid var(--line); background: var(--ink); color: var(--paper); font: inherit; outline: none; }
+input[type=password]:focus { border-color: var(--pandan); }
+button { margin-top: 14px; width: 100%; padding: 12px 14px; border: 0; border-radius: 9px; background: var(--pandan); color: #10200a; font: inherit; font-weight: 700; cursor: pointer; }
+button:hover { filter: brightness(1.06); }
+.error { background: rgb(255 107 74 / 0.12); border: 1px solid rgb(255 107 74 / 0.4); color: #ffb4a4; padding: 10px 12px; border-radius: 9px; margin-bottom: 16px; font-size: 13px; }
+.meta { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+code { color: var(--paper); word-break: break-all; }
+</style>
+</head>
+<body><main>${body}</main></body>
+</html>`;
+}
+
+function renderLoginPage(
+	params: AuthorizeParams,
+	ctx: AuthorizeContext,
+	error?: string,
+): string {
+	const hidden = (
+		[
+			"response_type",
+			"client_id",
+			"redirect_uri",
+			"code_challenge",
+			"code_challenge_method",
+			"state",
+			"scope",
+			"resource",
+		] as const
+	)
+		.map(
+			(name) =>
+				`<input type="hidden" name="${name}" value="${escapeHtml(params[name])}">`,
+		)
+		.join("");
+	const createdMs = Date.parse(ctx.clientCreatedAt);
+	const isNew =
+		Number.isFinite(createdMs) && Date.now() - createdMs < 60 * 60 * 1000;
+	return page(
+		"Authorize — FMCG ID",
+		`<div class="brand">FMCG ID · Serverless MCP</div>
+<h1>Izinkan akses baca</h1>
+<p><strong>${escapeHtml(ctx.clientName)}</strong> meminta akses read-only ke snapshot data FMCG Indonesia (scope <code>${SCOPE}</code>).</p>
+<div class="redirect">Kode otorisasi akan dikirim ke:<code>${escapeHtml(ctx.redirectUri)}</code></div>
+${isNew ? `<div class="warn">Aplikasi ini baru terdaftar. Pastikan kamu memang sedang menghubungkan klien MCP milikmu sendiri.</div>` : ""}
+${error ? `<div class="error">${escapeHtml(error)}</div>` : ""}
+<form method="post" action="/oauth/authorize">
+${hidden}
+<label for="password">Owner password</label>
+<input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+<button type="submit">Setujui akses baca</button>
+</form>
+<div class="meta">Client: <code>${escapeHtml(ctx.clientId)}</code></div>`,
+	);
+}
+
+function renderErrorPage(error: string, description: string): string {
+	return page(
+		"OAuth error — FMCG ID",
+		`<div class="brand">FMCG ID · OAuth</div>
+<h1>Permintaan tidak valid</h1>
+<div class="error"><strong>${escapeHtml(error)}</strong><br>${escapeHtml(description)}</div>
+<p>Kembali ke aplikasi yang meminta otorisasi lalu ulangi proses koneksi.</p>`,
+	);
+}
+
+function tokenError(
+	c: AppContext,
+	error: string,
+	description: string,
+	status: 400 | 401 | 413 | 429 = 400,
+): Response {
+	c.header("Cache-Control", "no-store");
+	c.header("Pragma", "no-cache");
+	return c.json({ error, error_description: description }, status);
+}
+
+function tokenSuccess(c: AppContext, pair: TokenPair): Response {
+	c.header("Cache-Control", "no-store");
+	c.header("Pragma", "no-cache");
+	return c.json(pair);
+}
+
+async function checkClientAndRedirect(
+	db: Db,
+	params: AuthorizeParams,
+): Promise<
+	| { ok: true; client: Client; redirects: string[] }
+	| { ok: false; error: string; description: string }
+> {
+	if (!params.client_id) {
+		return {
+			ok: false,
+			error: "invalid_request",
+			description: "client_id is required",
+		};
+	}
+	const [client] = await db
+		.select()
+		.from(oauthClients)
+		.where(eq(oauthClients.clientId, params.client_id))
+		.limit(1);
+	if (!client) {
+		return {
+			ok: false,
+			error: "invalid_client",
+			description: "Unknown client_id",
+		};
+	}
+	let redirects: string[] = [];
+	try {
+		const parsed: unknown = JSON.parse(client.redirectUris);
+		if (Array.isArray(parsed)) {
+			redirects = parsed.filter((item) => typeof item === "string");
+		}
+	} catch {
+		redirects = [];
+	}
+	if (!params.redirect_uri || !redirects.includes(params.redirect_uri)) {
+		return {
+			ok: false,
+			error: "invalid_redirect_uri",
+			description: "redirect_uri is not registered for this client",
+		};
+	}
+	return { ok: true, client, redirects };
+}
+
+function validateAuthorizeParams(
+	origin: string,
+	params: AuthorizeParams,
+	client: Client,
+):
+	| { ok: true; ctx: AuthorizeContext }
+	| { ok: false; error: string; description: string } {
+	if (params.response_type !== "code") {
+		return {
+			ok: false,
+			error: "unsupported_response_type",
+			description: "response_type must be code",
+		};
+	}
+	if (
+		!params.code_challenge ||
+		params.code_challenge_method !== "S256" ||
+		params.code_challenge.length < 43
+	) {
+		return {
+			ok: false,
+			error: "invalid_request",
+			description: "PKCE with code_challenge_method=S256 is required",
+		};
+	}
+	const scopeTokens = params.scope.trim().split(/\s+/).filter(Boolean);
+	if (scopeTokens.length === 0) scopeTokens.push(SCOPE);
+	if (!scopeTokens.every((item) => item === SCOPE)) {
+		return {
+			ok: false,
+			error: "invalid_scope",
+			description: "Only the mcp:read scope is supported",
+		};
+	}
+	const resource = normalizeResource(origin, params.resource);
+	if (!resource) {
+		return {
+			ok: false,
+			error: "invalid_target",
+			description: "resource must identify this server",
+		};
+	}
+	return {
+		ok: true,
+		ctx: {
+			clientName: client.clientName,
+			clientId: client.clientId,
+			clientCreatedAt: client.createdAt,
+			redirectUri: params.redirect_uri,
+			scope: SCOPE,
+			resource,
+			codeChallenge: params.code_challenge,
+			state: params.state,
+		},
+	};
+}
+
+function redirectWithOAuthError(
+	c: AppContext,
+	redirectUri: string,
+	state: string,
+	error: string,
+	description: string,
+): Response {
+	const url = new URL(redirectUri);
+	url.searchParams.set("error", error);
+	url.searchParams.set("error_description", description);
+	if (state) url.searchParams.set("state", state);
+	c.header("Cache-Control", "no-store");
+	return c.redirect(url.toString(), 302);
+}
+
+interface TokenPairCondition {
+	sql: string;
+	binds: unknown[];
+}
+
+async function buildTokenBatch(
+	env: Env,
+	params: {
+		condition: TokenPairCondition;
+		familyId: string;
+		clientId: string;
+		scope: string;
+		resource: string;
+		sessionExpiresAt: number;
+	},
+): Promise<{ pair: TokenPair; statements: D1PreparedStatement[] }> {
+	const now = Math.floor(Date.now() / 1000);
+	const accessToken = randomToken(32);
+	const refreshToken = randomToken(32);
+	const accessHash = await sha256Hex(accessToken);
+	const refreshHash = await sha256Hex(refreshToken);
+	const refreshExpiresAt = Math.min(
+		params.sessionExpiresAt,
+		now + REFRESH_TOKEN_TTL_SECONDS,
+	);
+	const insertAccess = env.DB.prepare(
+		"INSERT INTO oauth_tokens (token_hash, kind, family_id, client_id, scope, resource, expires_at, session_expires_at, revoked, created_at) " +
+			"SELECT ?, 'access', ?, ?, ?, ?, ?, ?, 0, ? WHERE " +
+			params.condition.sql,
+	).bind(
+		accessHash,
+		params.familyId,
+		params.clientId,
+		params.scope,
+		params.resource,
+		now + ACCESS_TOKEN_TTL_SECONDS,
+		params.sessionExpiresAt,
+		now,
+		...params.condition.binds,
+	);
+	const insertRefresh = env.DB.prepare(
+		"INSERT INTO oauth_tokens (token_hash, kind, family_id, client_id, scope, resource, expires_at, session_expires_at, revoked, created_at) " +
+			"SELECT ?, 'refresh', ?, ?, ?, ?, ?, ?, 0, ? WHERE " +
+			params.condition.sql,
+	).bind(
+		refreshHash,
+		params.familyId,
+		params.clientId,
+		params.scope,
+		params.resource,
+		refreshExpiresAt,
+		params.sessionExpiresAt,
+		now,
+		...params.condition.binds,
+	);
+	return {
+		pair: {
+			access_token: accessToken,
+			token_type: "Bearer",
+			expires_in: ACCESS_TOKEN_TTL_SECONDS,
+			refresh_token: refreshToken,
+			scope: params.scope,
+		},
+		statements: [insertAccess, insertRefresh],
+	};
+}
+
+type ParsedBody =
+	| { ok: true; body: Record<string, unknown> }
+	| { ok: false; status: 400 | 413 };
+
+async function parseFormOrJson(request: Request): Promise<ParsedBody> {
+	const limited = await readLimitedBody(request, MAX_OAUTH_BODY_BYTES);
+	if (!limited.ok) return { ok: false, status: limited.status };
+	const contentType = request.headers.get("content-type") ?? "";
+	if (contentType.includes("application/json")) {
+		try {
+			const parsed: unknown = JSON.parse(limited.text);
+			if (!isRecord(parsed)) return { ok: false, status: 400 };
+			return { ok: true, body: parsed };
+		} catch {
+			return { ok: false, status: 400 };
+		}
+	}
+	const record: Record<string, unknown> = {};
+	for (const [key, value] of new URLSearchParams(limited.text)) {
+		record[key] = value;
+	}
+	return { ok: true, body: record };
+}
+
+async function revokeFamily(env: Env, familyId: string): Promise<void> {
+	await env.DB.batch([
+		env.DB.prepare(
+			"UPDATE oauth_tokens SET revoked = 1 WHERE family_id = ?",
+		).bind(familyId),
+		env.DB.prepare(
+			"UPDATE oauth_codes SET used = 1 WHERE family_id = ? AND used = 0",
+		).bind(familyId),
+	]);
+}
+
+export async function authenticateAccessToken(
+	env: Env,
+	request: Request,
+	expectedResource: string,
+): Promise<AuthInfo | null> {
+	const header = request.headers.get("authorization") ?? "";
+	const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+	if (!match) return null;
+	const db = drizzle(env.DB);
+	const [row] = await db
+		.select()
+		.from(oauthTokens)
+		.where(eq(oauthTokens.tokenHash, await sha256Hex(match[1])))
+		.limit(1);
+	if (!row) return null;
+	const now = Math.floor(Date.now() / 1000);
+	if (
+		row.kind !== "access" ||
+		row.revoked !== 0 ||
+		row.expiresAt <= now ||
+		row.sessionExpiresAt <= now ||
+		row.resource !== expectedResource ||
+		row.scope !== SCOPE
+	) {
+		return null;
+	}
+	return {
+		clientId: row.clientId,
+		familyId: row.familyId,
+		scope: row.scope,
+		resource: row.resource,
+	};
+}
+
+export const oauthRoutes = new Hono<{ Bindings: Env }>();
+
+oauthRoutes.get("/.well-known/oauth-protected-resource", (c) => {
+	const origin = requestOrigin(c);
+	c.header("Cache-Control", "no-store");
+	return c.json({
+		resource: canonicalResource(origin),
+		authorization_servers: [origin],
+		bearer_methods_supported: ["header"],
+		scopes_supported: [SCOPE],
+		resource_name: "FMCG Indonesia snapshot (read-only)",
+	});
+});
+
+oauthRoutes.get("/.well-known/oauth-protected-resource/mcp", (c) => {
+	const origin = requestOrigin(c);
+	c.header("Cache-Control", "no-store");
+	return c.json({
+		resource: canonicalResource(origin),
+		authorization_servers: [origin],
+		bearer_methods_supported: ["header"],
+		scopes_supported: [SCOPE],
+		resource_name: "FMCG Indonesia snapshot (read-only)",
+	});
+});
+
+oauthRoutes.get("/.well-known/oauth-authorization-server", (c) => {
+	const origin = requestOrigin(c);
+	c.header("Cache-Control", "no-store");
+	return c.json({
+		issuer: origin,
+		authorization_endpoint: `${origin}/oauth/authorize`,
+		token_endpoint: `${origin}/oauth/token`,
+		revocation_endpoint: `${origin}/oauth/revoke`,
+		registration_endpoint: `${origin}/oauth/register`,
+		response_types_supported: ["code"],
+		grant_types_supported: ["authorization_code", "refresh_token"],
+		code_challenge_methods_supported: ["S256"],
+		token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
+		scopes_supported: [SCOPE],
+	});
+});
+
+oauthRoutes.post("/oauth/register", async (c) => {
+	const limited = await rateLimitHit(
+		c.env,
+		`register:${clientIp(c.req.raw)}`,
+		REGISTER_LIMIT,
+		REGISTER_WINDOW_SECONDS,
+	);
+	if (!limited.allowed) {
+		c.header("Retry-After", String(limited.retryAfter));
+		return c.json(
+			{
+				error: "too_many_requests",
+				error_description: "Terlalu banyak registrasi klien. Coba lagi nanti.",
+			},
+			429,
+		);
+	}
+	const limitedBody = await readLimitedBody(c.req.raw, MAX_OAUTH_BODY_BYTES);
+	if (!limitedBody.ok) {
+		return c.json(
+			{
+				error: "invalid_client_metadata",
+				error_description: "Body too large",
+			},
+			413,
+		);
+	}
+	let body: unknown;
+	try {
+		body = JSON.parse(limitedBody.text);
+	} catch {
+		return c.json(
+			{
+				error: "invalid_client_metadata",
+				error_description: "Body must be JSON",
+			},
+			400,
+		);
+	}
+	if (!isRecord(body)) {
+		return c.json(
+			{
+				error: "invalid_client_metadata",
+				error_description: "Body must be a JSON object",
+			},
+			400,
+		);
+	}
+	if (body.client_name !== undefined && typeof body.client_name !== "string") {
+		return c.json(
+			{
+				error: "invalid_client_metadata",
+				error_description: "client_name must be a string",
+			},
+			400,
+		);
+	}
+	if (
+		Array.isArray(body.grant_types) &&
+		!body.grant_types.includes("authorization_code")
+	) {
+		return c.json(
+			{
+				error: "invalid_client_metadata",
+				error_description: "authorization_code grant must be allowed",
+			},
+			400,
+		);
+	}
+	if (
+		Array.isArray(body.response_types) &&
+		!body.response_types.includes("code")
+	) {
+		return c.json(
+			{
+				error: "invalid_client_metadata",
+				error_description: "code response_type must be allowed",
+			},
+			400,
+		);
+	}
+
+	const rawRedirects = body.redirect_uris;
+	if (
+		!Array.isArray(rawRedirects) ||
+		rawRedirects.length === 0 ||
+		rawRedirects.length > 10
+	) {
+		return c.json(
+			{
+				error: "invalid_redirect_uri",
+				error_description: "redirect_uris must contain 1 to 10 URIs",
+			},
+			400,
+		);
+	}
+	const redirectUris: string[] = [];
+	for (const candidate of rawRedirects) {
+		if (typeof candidate !== "string") {
+			return c.json(
+				{
+					error: "invalid_redirect_uri",
+					error_description: "Every redirect URI must be a string",
+				},
+				400,
+			);
+		}
+		let url: URL;
+		try {
+			url = new URL(candidate);
+		} catch {
+			return c.json(
+				{
+					error: "invalid_redirect_uri",
+					error_description: `Invalid redirect URI: ${candidate}`,
+				},
+				400,
+			);
+		}
+		const localHost = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(
+			url.hostname,
+		);
+		if (url.protocol !== "https:" && !(url.protocol === "http:" && localHost)) {
+			return c.json(
+				{
+					error: "invalid_redirect_uri",
+					error_description:
+						"Redirect URIs must use https, or http on localhost",
+				},
+				400,
+			);
+		}
+		if (url.hash) {
+			return c.json(
+				{
+					error: "invalid_redirect_uri",
+					error_description: "Redirect URIs must not contain fragments",
+				},
+				400,
+			);
+		}
+		redirectUris.push(candidate);
+	}
+
+	const authMethod =
+		typeof body.token_endpoint_auth_method === "string"
+			? body.token_endpoint_auth_method
+			: "none";
+	if (authMethod !== "none" && authMethod !== "client_secret_post") {
+		return c.json(
+			{
+				error: "invalid_client_metadata",
+				error_description:
+					"token_endpoint_auth_method must be none or client_secret_post",
+			},
+			400,
+		);
+	}
+	const trimmedName =
+		typeof body.client_name === "string" ? body.client_name.trim() : "";
+	if (trimmedName.length > 120) {
+		return c.json(
+			{
+				error: "invalid_client_metadata",
+				error_description: "client_name is too long",
+			},
+			400,
+		);
+	}
+	const clientName = trimmedName || "MCP Client";
+
+	const nowSeconds = Math.floor(Date.now() / 1000);
+	const clientId = `mcp_${randomToken(16)}`;
+	const clientSecret =
+		authMethod === "client_secret_post" ? randomToken(32) : null;
+	const clientSecretHash = clientSecret ? await sha256Hex(clientSecret) : null;
+	const staleCutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+	const clientResults = await c.env.DB.batch([
+		c.env.DB.prepare(
+			"DELETE FROM oauth_clients WHERE created_at <= ? " +
+				"AND client_id NOT IN (SELECT DISTINCT client_id FROM oauth_tokens) " +
+				"AND client_id NOT IN (SELECT DISTINCT client_id FROM oauth_codes)",
+		).bind(staleCutoff),
+		c.env.DB.prepare(
+			"INSERT INTO oauth_clients (client_id, client_secret_hash, client_name, redirect_uris, created_at) " +
+				"SELECT ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM oauth_clients) < ?",
+		).bind(
+			clientId,
+			clientSecretHash,
+			clientName,
+			JSON.stringify(redirectUris),
+			new Date(nowSeconds * 1000).toISOString(),
+			MAX_CLIENTS,
+		),
+	]);
+	if ((clientResults[1]?.meta.changes ?? 0) !== 1) {
+		return c.json(
+			{
+				error: "temporarily_unavailable",
+				error_description:
+					"Batas jumlah klien terdaftar tercapai. Coba lagi beberapa saat lagi.",
+			},
+			429,
+		);
+	}
+
+	const response: Record<string, unknown> = {
+		client_id: clientId,
+		client_id_issued_at: nowSeconds,
+		client_name: clientName,
+		redirect_uris: redirectUris,
+		token_endpoint_auth_method: authMethod,
+		grant_types: ["authorization_code", "refresh_token"],
+		response_types: ["code"],
+	};
+	if (clientSecret) {
+		response.client_secret = clientSecret;
+		response.client_secret_expires_at = 0;
+	}
+	c.header("Cache-Control", "no-store");
+	return c.json(response, 201);
+});
+
+oauthRoutes.get("/oauth/authorize", async (c) => {
+	const limit = await rateLimitHit(
+		c.env,
+		`authorize-get:${clientIp(c.req.raw)}`,
+		120,
+		300,
+	);
+	if (!limit.allowed) {
+		c.header("Retry-After", String(limit.retryAfter));
+		return htmlResponse(
+			c,
+			renderErrorPage(
+				"too_many_requests",
+				"Terlalu banyak permintaan otorisasi. Coba lagi nanti.",
+			),
+			429,
+		);
+	}
+	const params = readAuthorizeParams(c.req.query());
+	const origin = requestOrigin(c);
+	const db = drizzle(c.env.DB);
+	const clientResult = await checkClientAndRedirect(db, params);
+	if (!clientResult.ok) {
+		return htmlResponse(
+			c,
+			renderErrorPage(clientResult.error, clientResult.description),
+			400,
+		);
+	}
+	const validated = validateAuthorizeParams(
+		origin,
+		params,
+		clientResult.client,
+	);
+	if (!validated.ok) {
+		return redirectWithOAuthError(
+			c,
+			params.redirect_uri,
+			params.state,
+			validated.error,
+			validated.description,
+		);
+	}
+	return htmlResponse(c, renderLoginPage(params, validated.ctx));
+});
+
+oauthRoutes.post("/oauth/authorize", async (c) => {
+	const limit = await rateLimitHit(
+		c.env,
+		`authorize-post:${clientIp(c.req.raw)}`,
+		60,
+		60,
+	);
+	if (!limit.allowed) {
+		c.header("Retry-After", String(limit.retryAfter));
+		return htmlResponse(
+			c,
+			renderErrorPage(
+				"too_many_requests",
+				"Terlalu banyak permintaan otorisasi. Coba lagi nanti.",
+			),
+			429,
+		);
+	}
+	const origin = requestOrigin(c);
+	const requestOriginHeader = c.req.header("origin");
+	if (requestOriginHeader && requestOriginHeader !== origin) {
+		return htmlResponse(
+			c,
+			renderErrorPage("invalid_request", "Origin tidak cocok dengan server"),
+			403,
+		);
+	}
+	const fetchSite = c.req.header("sec-fetch-site");
+	if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+		return htmlResponse(
+			c,
+			renderErrorPage("invalid_request", "Permintaan lintas-situs ditolak"),
+			403,
+		);
+	}
+
+	const parsed = await parseFormOrJson(c.req.raw);
+	if (!parsed.ok) {
+		return htmlResponse(
+			c,
+			renderErrorPage(
+				parsed.status === 413 ? "payload_too_large" : "invalid_request",
+				"Body permintaan tidak valid atau terlalu besar",
+			),
+			parsed.status === 413 ? 413 : 400,
+		);
+	}
+	const body = parsed.body;
+	const params = readAuthorizeParams(body);
+	const db = drizzle(c.env.DB);
+	const clientResult = await checkClientAndRedirect(db, params);
+	if (!clientResult.ok) {
+		return htmlResponse(
+			c,
+			renderErrorPage(clientResult.error, clientResult.description),
+			400,
+		);
+	}
+	const validated = validateAuthorizeParams(
+		origin,
+		params,
+		clientResult.client,
+	);
+	if (!validated.ok) {
+		return redirectWithOAuthError(
+			c,
+			params.redirect_uri,
+			params.state,
+			validated.error,
+			validated.description,
+		);
+	}
+	const ctx = validated.ctx;
+
+	const expected = c.env.OWNER_PASSWORD;
+	if (!expected) {
+		return htmlResponse(
+			c,
+			renderErrorPage(
+				"server_error",
+				"OWNER_PASSWORD secret is not configured on the Worker",
+			),
+			500,
+		);
+	}
+
+	const ip = clientIp(c.req.raw);
+	const rateKey = `login:${ip}`;
+	const loginLimit = await rateLimitHit(
+		c.env,
+		rateKey,
+		LOGIN_LIMIT,
+		LOGIN_WINDOW_SECONDS,
+	);
+	if (!loginLimit.allowed) {
+		c.header("Retry-After", String(loginLimit.retryAfter));
+		return htmlResponse(
+			c,
+			renderLoginPage(
+				params,
+				ctx,
+				"Terlalu banyak percobaan. Tunggu beberapa menit lalu coba lagi.",
+			),
+			429,
+		);
+	}
+
+	const provided = asString(body.password);
+	const [expectedHash, providedHash] = await Promise.all([
+		sha256Hex(expected),
+		sha256Hex(provided),
+	]);
+	if (!timingSafeEqual(expectedHash, providedHash)) {
+		return htmlResponse(
+			c,
+			renderLoginPage(params, ctx, "Password salah. Coba lagi."),
+			401,
+		);
+	}
+	await rateLimitReset(c.env, rateKey);
+
+	const code = randomToken(32);
+	const now = Math.floor(Date.now() / 1000);
+	await db.insert(oauthCodes).values({
+		codeHash: await sha256Hex(code),
+		clientId: params.client_id,
+		redirectUri: ctx.redirectUri,
+		codeChallenge: ctx.codeChallenge,
+		scope: ctx.scope,
+		resource: ctx.resource,
+		familyId: `fam_${randomToken(16)}`,
+		sessionExpiresAt: now + SESSION_TTL_SECONDS,
+		expiresAt: now + AUTH_CODE_TTL_SECONDS,
+		used: 0,
+	});
+	const redirect = new URL(ctx.redirectUri);
+	redirect.searchParams.set("code", code);
+	if (ctx.state) redirect.searchParams.set("state", ctx.state);
+	c.header("Cache-Control", "no-store");
+	return c.redirect(redirect.toString(), 302);
+});
+
+oauthRoutes.post("/oauth/token", async (c) => {
+	const limited = await rateLimitHit(
+		c.env,
+		`token:${clientIp(c.req.raw)}`,
+		TOKEN_LIMIT,
+		TOKEN_WINDOW_SECONDS,
+	);
+	if (!limited.allowed) {
+		c.header("Retry-After", String(limited.retryAfter));
+		return tokenError(
+			c,
+			"too_many_requests",
+			"Terlalu banyak permintaan token. Coba lagi nanti.",
+			429,
+		);
+	}
+	const parsedBody = await parseFormOrJson(c.req.raw);
+	if (!parsedBody.ok) {
+		return parsedBody.status === 413
+			? tokenError(c, "payload_too_large", "Body too large", 413)
+			: tokenError(c, "invalid_request", "Body must be valid form or JSON");
+	}
+	const body = parsedBody.body;
+	const clientId = asString(body.client_id);
+	const grantType = asString(body.grant_type);
+	if (!clientId) {
+		return tokenError(c, "invalid_client", "client_id is required", 401);
+	}
+
+	const db = drizzle(c.env.DB);
+	const [client] = await db
+		.select()
+		.from(oauthClients)
+		.where(eq(oauthClients.clientId, clientId))
+		.limit(1);
+	if (!client) return tokenError(c, "invalid_client", "Unknown client", 401);
+	if (client.clientSecretHash) {
+		const provided = asString(body.client_secret);
+		const hash = provided ? await sha256Hex(provided) : "";
+		if (!timingSafeEqual(client.clientSecretHash, hash)) {
+			return tokenError(c, "invalid_client", "Invalid client_secret", 401);
+		}
+	}
+	const origin = requestOrigin(c);
+
+	if (grantType === "authorization_code") {
+		const code = asString(body.code);
+		const redirectUri = asString(body.redirect_uri);
+		const verifier = asString(body.code_verifier);
+		if (
+			!code ||
+			!redirectUri ||
+			verifier.length < 43 ||
+			verifier.length > 128
+		) {
+			return tokenError(
+				c,
+				"invalid_request",
+				"code, redirect_uri and a valid code_verifier are required",
+			);
+		}
+		const codeHash = await sha256Hex(code);
+		const [row] = await db
+			.select()
+			.from(oauthCodes)
+			.where(eq(oauthCodes.codeHash, codeHash))
+			.limit(1);
+		const now = Math.floor(Date.now() / 1000);
+		if (!row) {
+			return tokenError(c, "invalid_grant", "Authorization code is not valid");
+		}
+		if (row.used !== 0) {
+			await revokeFamily(c.env, row.familyId);
+			return tokenError(
+				c,
+				"invalid_grant",
+				"Authorization code was already used",
+			);
+		}
+		if (
+			row.expiresAt <= now ||
+			row.clientId !== clientId ||
+			row.redirectUri !== redirectUri ||
+			row.sessionExpiresAt <= now
+		) {
+			return tokenError(c, "invalid_grant", "Authorization code is not valid");
+		}
+		const computedChallenge = await sha256Base64url(verifier);
+		if (!timingSafeEqual(row.codeChallenge, computedChallenge)) {
+			return tokenError(c, "invalid_grant", "PKCE verification failed");
+		}
+		const resourceParam = asString(body.resource);
+		if (resourceParam) {
+			const requested = normalizeResource(origin, resourceParam);
+			if (!requested || requested !== row.resource) {
+				return tokenError(
+					c,
+					"invalid_target",
+					"resource does not match the authorization request",
+				);
+			}
+		} else if (row.resource !== canonicalResource(origin)) {
+			return tokenError(
+				c,
+				"invalid_target",
+				"Authorization code was issued for another resource",
+			);
+		}
+
+		const built = await buildTokenBatch(c.env, {
+			condition: {
+				sql: "EXISTS (SELECT 1 FROM oauth_codes WHERE code_hash = ? AND used = 0 AND expires_at > ? AND client_id = ? AND redirect_uri = ?)",
+				binds: [codeHash, now, clientId, redirectUri],
+			},
+			familyId: row.familyId,
+			clientId,
+			scope: row.scope,
+			resource: row.resource,
+			sessionExpiresAt: row.sessionExpiresAt,
+		});
+		const results = await c.env.DB.batch([
+			...built.statements,
+			c.env.DB.prepare(
+				"UPDATE oauth_codes SET used = 1 WHERE code_hash = ? AND used = 0 AND expires_at > ?",
+			).bind(codeHash, now),
+		]);
+		if (
+			(results[0]?.meta.changes ?? 0) !== 1 ||
+			(results[1]?.meta.changes ?? 0) !== 1 ||
+			(results[2]?.meta.changes ?? 0) !== 1
+		) {
+			return tokenError(c, "invalid_grant", "Authorization code is not valid");
+		}
+		return tokenSuccess(c, built.pair);
+	}
+
+	if (grantType === "refresh_token") {
+		const refreshToken = asString(body.refresh_token);
+		if (!refreshToken) {
+			return tokenError(c, "invalid_request", "refresh_token is required");
+		}
+		const tokenHash = await sha256Hex(refreshToken);
+		const [row] = await db
+			.select()
+			.from(oauthTokens)
+			.where(eq(oauthTokens.tokenHash, tokenHash))
+			.limit(1);
+		const now = Math.floor(Date.now() / 1000);
+		if (!row || row.kind !== "refresh" || row.clientId !== clientId) {
+			return tokenError(c, "invalid_grant", "Refresh token is not valid");
+		}
+		if (row.revoked !== 0) {
+			await revokeFamily(c.env, row.familyId);
+			return tokenError(
+				c,
+				"invalid_grant",
+				"Refresh token reuse detected; session revoked",
+			);
+		}
+		if (row.expiresAt <= now || row.sessionExpiresAt <= now) {
+			return tokenError(c, "invalid_grant", "Refresh token is not valid");
+		}
+		if (row.resource !== canonicalResource(origin)) {
+			return tokenError(
+				c,
+				"invalid_target",
+				"Refresh token was issued for another resource",
+			);
+		}
+		const resourceParam = asString(body.resource);
+		if (resourceParam) {
+			const requested = normalizeResource(origin, resourceParam);
+			if (!requested || requested !== row.resource) {
+				return tokenError(
+					c,
+					"invalid_target",
+					"resource does not match the granted token",
+				);
+			}
+		}
+
+		const built = await buildTokenBatch(c.env, {
+			condition: {
+				sql: "EXISTS (SELECT 1 FROM oauth_tokens WHERE token_hash = ? AND kind = 'refresh' AND revoked = 0 AND expires_at > ? AND session_expires_at > ? AND client_id = ?)",
+				binds: [tokenHash, now, now, clientId],
+			},
+			familyId: row.familyId,
+			clientId,
+			scope: row.scope,
+			resource: row.resource,
+			sessionExpiresAt: row.sessionExpiresAt,
+		});
+		const results = await c.env.DB.batch([
+			...built.statements,
+			c.env.DB.prepare(
+				"UPDATE oauth_tokens SET revoked = 1 WHERE token_hash = ? AND kind = 'refresh' AND revoked = 0",
+			).bind(tokenHash),
+		]);
+		if (
+			(results[0]?.meta.changes ?? 0) !== 1 ||
+			(results[1]?.meta.changes ?? 0) !== 1 ||
+			(results[2]?.meta.changes ?? 0) !== 1
+		) {
+			return tokenError(c, "invalid_grant", "Refresh token is not valid");
+		}
+		return tokenSuccess(c, built.pair);
+	}
+
+	return tokenError(
+		c,
+		"unsupported_grant_type",
+		"grant_type must be authorization_code or refresh_token",
+	);
+});
+
+oauthRoutes.post("/oauth/revoke", async (c) => {
+	const limit = await rateLimitHit(
+		c.env,
+		`revoke:${clientIp(c.req.raw)}`,
+		120,
+		900,
+	);
+	if (!limit.allowed) {
+		c.header("Retry-After", String(limit.retryAfter));
+		return c.json({ error: "too_many_requests" }, 429);
+	}
+	const parsedBody = await parseFormOrJson(c.req.raw);
+	c.header("Cache-Control", "no-store");
+	if (!parsedBody.ok) {
+		return parsedBody.status === 413
+			? c.json({ error: "payload_too_large" }, 413)
+			: c.json({ error: "invalid_request" }, 400);
+	}
+	const token = asString(parsedBody.body.token);
+	if (!token) return c.body(null, 200);
+	const tokenHash = await sha256Hex(token);
+	const row = await c.env.DB.prepare(
+		"SELECT kind, family_id FROM oauth_tokens WHERE token_hash = ?",
+	)
+		.bind(tokenHash)
+		.first<{ kind: string; family_id: string }>();
+	if (row) {
+		if (row.kind === "refresh") {
+			await revokeFamily(c.env, row.family_id);
+		} else {
+			await c.env.DB.prepare(
+				"UPDATE oauth_tokens SET revoked = 1 WHERE token_hash = ?",
+			)
+				.bind(tokenHash)
+				.run();
+		}
+	}
+	return c.body(null, 200);
+});

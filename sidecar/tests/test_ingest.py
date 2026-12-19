@@ -1,0 +1,643 @@
+import json
+from datetime import date
+from pathlib import Path
+from typing import Self
+from urllib.error import HTTPError
+
+import duckdb
+import pytest
+from fmcg_forecast.ingest import (
+    RateLimitedFetcher,
+    _parse_price,
+    extract_jsonld_price,
+    ingest_csv,
+    ingest_sku,
+    ingest_yahoo,
+    load_watchlist,
+    main,
+    parse_csv_points,
+    parse_yahoo_chart,
+)
+from fmcg_forecast.seed import run_seed
+
+
+class FakeResponse:
+    def __init__(self, payload: bytes) -> None:
+        self.payload = payload
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *args: object) -> bool:
+        return False
+
+    def read(self) -> bytes:
+        return self.payload
+
+
+def test_rate_limited_fetcher_spaces_hosts_and_retries() -> None:
+    clock = {"now": 0.0}
+    sleeps: list[float] = []
+    calls: list[str] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock["now"] += seconds
+
+    def open_url(request, timeout: float = 0.0, context=None) -> FakeResponse:
+        calls.append(request.full_url)
+        if len(calls) == 1:
+            raise HTTPError(request.full_url, 429, "slow down", {}, None)
+        return FakeResponse(b"ok")
+
+    fetcher = RateLimitedFetcher(
+        min_interval=1.0,
+        retries=2,
+        sleep=sleep,
+        monotonic=lambda: clock["now"],
+        open_url=open_url,
+    )
+    assert fetcher.fetch("https://example.com/a") == b"ok"
+    assert sleeps == [1.5]
+    assert fetcher.fetch("https://example.com/b") == b"ok"
+    assert sleeps == [1.5, 1.0]
+    assert fetcher.fetch("https://example.com/c") == b"ok"
+    assert sleeps == [1.5, 1.0, 1.0]
+    assert fetcher.fetch("https://other.example/d") == b"ok"
+    assert sleeps == [1.5, 1.0, 1.0]
+    assert calls[0] == "https://example.com/a"
+
+
+def test_rate_limited_fetcher_raises_after_retries() -> None:
+    def open_url(request, timeout: float = 0.0, context=None) -> FakeResponse:
+        raise HTTPError(request.full_url, 503, "unavailable", {}, None)
+
+    fetcher = RateLimitedFetcher(
+        retries=1,
+        sleep=lambda _: None,
+        open_url=open_url,
+    )
+    with pytest.raises(RuntimeError, match="HTTP 503"):
+        fetcher.fetch("https://example.com/x")
+    with pytest.raises(ValueError, match="URL tidak valid"):
+        fetcher.fetch("ftp://example.com/x")
+
+
+def _yahoo_payload(closes: list[float | None]) -> bytes:
+    timestamps = [1704067200, 1704153600, 1704240000][: len(closes)]
+    return json.dumps(
+        {
+            "chart": {
+                "result": [
+                    {
+                        "timestamp": timestamps,
+                        "indicators": {"quote": [{"close": closes}]},
+                    }
+                ],
+                "error": None,
+            }
+        }
+    ).encode()
+
+
+def test_parse_yahoo_chart_filters_invalid_closes() -> None:
+    points = parse_yahoo_chart(_yahoo_payload([100.0, None, 102.5]), "TEST")
+    assert points == [
+        (date(2024, 1, 1), 100.0),
+        (date(2024, 1, 3), 102.5),
+    ]
+    with pytest.raises(ValueError, match="tidak valid"):
+        parse_yahoo_chart(b'{"chart": {}}', "TEST")
+    with pytest.raises(ValueError, match="tidak mengembalikan"):
+        parse_yahoo_chart(_yahoo_payload([None, None, None]), "TEST")
+
+
+class FakeFetcher:
+    def __init__(self, payloads: dict[str, bytes]) -> None:
+        self.payloads = payloads
+
+    def fetch(self, url: str) -> bytes:
+        for fragment, payload in self.payloads.items():
+            if fragment in url:
+                return payload
+        raise RuntimeError(f"no fixture for {url}")
+
+
+def test_ingest_yahoo_upserts_and_fails_before_writing(tmp_path: Path) -> None:
+    db_path = tmp_path / "fmcg.duckdb"
+    fetcher = FakeFetcher({"IDR%3DX": _yahoo_payload([15000.0, 15100.0, 15200.0])})
+    summary = ingest_yahoo(db_path, symbols=["IDR=X"], fetcher=fetcher)
+    assert summary["series"] == 1
+    assert summary["observations"] == 3
+
+    conn = duckdb.connect(str(db_path), read_only=True)
+    try:
+        meta = conn.execute(
+            "SELECT source, updated_at, frequency FROM series WHERE id = 'a:global:usd-idr'"
+        ).fetchone()
+        assert meta[0] == "Yahoo Finance (IDR=X)"
+        assert meta[1].endswith("Z")
+        assert meta[2] == "daily"
+        assert conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0] == 3
+    finally:
+        conn.close()
+
+    updated = FakeFetcher({"IDR%3DX": _yahoo_payload([16000.0, 15100.0, 15300.0])})
+    ingest_yahoo(db_path, symbols=["IDR=X"], fetcher=updated)
+    conn = duckdb.connect(str(db_path), read_only=True)
+    try:
+        values = conn.execute(
+            "SELECT ts, value FROM observations ORDER BY ts"
+        ).fetchall()
+        assert values == [
+            (date(2024, 1, 1), 16000.0),
+            (date(2024, 1, 2), 15100.0),
+            (date(2024, 1, 3), 15300.0),
+        ]
+    finally:
+        conn.close()
+
+    fresh = tmp_path / "fresh.duckdb"
+    with pytest.raises(RuntimeError, match="no fixture"):
+        ingest_yahoo(fresh, symbols=["IDR=X"], fetcher=FakeFetcher({}))
+    assert not fresh.exists()
+    with pytest.raises(ValueError, match="tidak dikenal"):
+        ingest_yahoo(db_path, symbols=["NOPE"], fetcher=fetcher)
+
+
+def test_parse_csv_points_validates_frequency_and_values(tmp_path: Path) -> None:
+    assert parse_csv_points("ts,value\n2026-01-03,12.5\n2026-01-01,10\n", "daily") == [
+        (date(2026, 1, 1), 10.0),
+        (date(2026, 1, 3), 12.5),
+    ]
+    assert parse_csv_points("ts,value\n2026-03-01,2.4\n", "monthly") == [
+        (date(2026, 3, 1), 2.4)
+    ]
+    with pytest.raises(ValueError, match="tanggal 1"):
+        parse_csv_points("ts,value\n2026-03-31,2.4\n", "monthly")
+    with pytest.raises(ValueError, match="awal kuartal"):
+        parse_csv_points("ts,value\n2026-02-01,1\n", "quarterly")
+    with pytest.raises(ValueError, match="duplikat"):
+        parse_csv_points("ts,value\n2026-01-01,1\n2026-01-01,2\n", "daily")
+    with pytest.raises(ValueError, match="non-finite"):
+        parse_csv_points("ts,value\n2026-01-01,nan\n", "daily")
+    with pytest.raises(ValueError, match="kolom ts"):
+        parse_csv_points("date,value\n2026-01-01,1\n", "daily")
+
+    csv_path = tmp_path / "macro.csv"
+    csv_path.write_text("ts,value\n2026-01-01,2.1\n2026-02-01,2.3\n", encoding="utf-8")
+    db_path = tmp_path / "fmcg.duckdb"
+    summary = ingest_csv(
+        db_path,
+        csv_path,
+        series_id="a:makro:inflasi-ihk",
+        lens="A",
+        frequency="monthly",
+        title="Inflasi IHK (YoY)",
+        unit="%",
+        source="BPS",
+        category="makro",
+    )
+    assert summary["observations"] == 2
+    csv_path.write_text("ts,value\n2026-01-01,2.5\n2026-02-01,2.3\n", encoding="utf-8")
+    ingest_csv(
+        db_path,
+        csv_path,
+        series_id="a:makro:inflasi-ihk",
+        lens="A",
+        frequency="monthly",
+        title="Inflasi IHK (YoY)",
+        unit="%",
+        source="BPS",
+        category="makro",
+    )
+    conn = duckdb.connect(str(db_path), read_only=True)
+    try:
+        assert conn.execute(
+            "SELECT value FROM observations WHERE ts = DATE '2026-01-01'"
+        ).fetchone() == (2.5,)
+        assert conn.execute("SELECT source FROM series").fetchone() == ("BPS",)
+    finally:
+        conn.close()
+
+
+def test_price_and_jsonld_extraction() -> None:
+    assert _parse_price("Rp 3.500,00") == 3500.0
+    assert _parse_price("15,900.50") == 15900.5
+    assert _parse_price("3500") == 3500.0
+    assert _parse_price("Rp 1.500") == 1500.0
+    with pytest.raises(ValueError):
+        _parse_price("-5")
+    with pytest.raises(TypeError):
+        _parse_price(True)
+
+    html = """
+    <html><head><script type="application/ld+json">
+    {"@context":"https://schema.org","@graph":[
+      {"@type":"BreadcrumbList"},
+      {"@type":"Product","name":"Indomie","offers":{"@type":"Offer","priceCurrency":"IDR","price":"3.500,00"}}
+    ]}
+    </script></head><body></body></html>
+    """
+    assert extract_jsonld_price(html) == 3500.0
+
+    usd_html = html.replace('"IDR"', '"USD"')
+    with pytest.raises(ValueError, match="Mata uang"):
+        extract_jsonld_price(usd_html)
+    with pytest.raises(ValueError, match="tidak ditemukan"):
+        extract_jsonld_price("<html><body>no price</body></html>")
+
+
+def test_watchlist_and_sku_ingest_partial_success(tmp_path: Path) -> None:
+    good_html = """
+    <script type="application/ld+json">
+    {"@type":"Product","offers":[{"@type":"Offer","priceCurrency":"IDR","price":3500}]}
+    </script>
+    """
+    watchlist = tmp_path / "watchlist.json"
+    watchlist.write_text(
+        json.dumps(
+            [
+                {
+                    "series_id": "c:sku:indomie-goreng-85g",
+                    "title": "Indomie Goreng 85g",
+                    "unit": "IDR/pcs",
+                    "url": "https://shop.example/indomie",
+                },
+                {
+                    "series_id": "c:sku:aqua-600ml",
+                    "title": "Aqua 600ml",
+                    "unit": "IDR/botol",
+                    "url": "https://shop.example/aqua",
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert len(load_watchlist(watchlist)) == 2
+
+    fetcher = FakeFetcher(
+        {
+            "indomie": good_html.encode(),
+            "aqua": b"<html>blocked</html>",
+        }
+    )
+    db_path = tmp_path / "fmcg.duckdb"
+    summary = ingest_sku(
+        db_path,
+        watchlist,
+        fetcher=fetcher,
+        as_of=date(2026, 12, 19),
+    )
+    assert summary["series"] == 1
+    assert summary["failed"] == 1
+    assert summary["errors"][0]["series_id"] == "c:sku:aqua-600ml"
+    assert summary["prices"] == [
+        {"series_id": "c:sku:indomie-goreng-85g", "price": 3500.0}
+    ]
+
+    assert (
+        ingest_sku(db_path, watchlist, fetcher=fetcher, as_of=date(2026, 12, 20))[
+            "series"
+        ]
+        == 1
+    )
+    conn = duckdb.connect(str(db_path), read_only=True)
+    try:
+        rows = conn.execute(
+            "SELECT ts, value FROM observations WHERE series_id = 'c:sku:indomie-goreng-85g' ORDER BY ts"
+        ).fetchall()
+        assert rows == [(date(2026, 12, 19), 3500.0), (date(2026, 12, 20), 3500.0)]
+        meta = conn.execute(
+            "SELECT lens, frequency, source FROM series WHERE id = 'c:sku:indomie-goreng-85g'"
+        ).fetchone()
+        assert meta[0] == "C"
+        assert meta[1] == "daily"
+        assert meta[2] == "JSON-LD harga · shop.example"
+    finally:
+        conn.close()
+
+    duplicate = tmp_path / "duplicate.json"
+    duplicate.write_text(
+        json.dumps(
+            [
+                {
+                    "series_id": "c:sku:x",
+                    "title": "X",
+                    "unit": "IDR/pcs",
+                    "url": "https://shop.example/x",
+                },
+                {
+                    "series_id": "c:sku:x",
+                    "title": "X2",
+                    "unit": "IDR/pcs",
+                    "url": "https://shop.example/x2",
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="duplikat"):
+        load_watchlist(duplicate)
+
+    bad_url = tmp_path / "bad.json"
+    bad_url.write_text(
+        json.dumps(
+            [
+                {
+                    "series_id": "c:sku:x",
+                    "title": "X",
+                    "unit": "IDR/pcs",
+                    "url": "ftp://shop.example/x",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="URL"):
+        load_watchlist(bad_url)
+
+
+def test_ingest_cli_exit_codes(tmp_path: Path, capsys) -> None:
+    csv_path = tmp_path / "data.csv"
+    csv_path.write_text("ts,value\n2026-01-01,10\n", encoding="utf-8")
+    db_path = tmp_path / "fmcg.duckdb"
+    code = main(
+        [
+            "csv",
+            "--db",
+            str(db_path),
+            "--file",
+            str(csv_path),
+            "--series-id",
+            "a:test:series",
+            "--lens",
+            "A",
+            "--frequency",
+            "daily",
+            "--title",
+            "Test",
+            "--unit",
+            "IDR/kg",
+        ]
+    )
+    assert code == 0
+    assert json.loads(capsys.readouterr().out)["observations"] == 1
+
+    code = main(
+        [
+            "csv",
+            "--db",
+            str(db_path),
+            "--file",
+            str(tmp_path / "missing.csv"),
+            "--series-id",
+            "a:test:series",
+            "--lens",
+            "A",
+            "--frequency",
+            "daily",
+            "--title",
+            "Test",
+            "--unit",
+            "IDR/kg",
+        ]
+    )
+    assert code == 1
+    assert "ingest failed" in capsys.readouterr().err
+
+
+def test_parse_price_handles_large_indonesian_amounts() -> None:
+    assert _parse_price("Rp 1.250.000") == 1_250_000.0
+    assert _parse_price("1.250.000,50") == 1_250_000.5
+    assert _parse_price("Rp 15.900") == 15_900.0
+    assert _parse_price("1234.567") == 1234.567
+
+
+def test_parse_yahoo_chart_prefers_adjusted_close() -> None:
+    payload = json.dumps(
+        {
+            "chart": {
+                "result": [
+                    {
+                        "timestamp": [1704067200, 1704153600, 1704240000],
+                        "indicators": {
+                            "quote": [{"close": [100.0, 100.0, 100.0]}],
+                            "adjclose": [{"adjclose": [50.0, 101.0, None]}],
+                        },
+                    }
+                ],
+                "error": None,
+            }
+        }
+    ).encode()
+    assert parse_yahoo_chart(payload, "TEST") == [
+        (date(2024, 1, 1), 50.0),
+        (date(2024, 1, 2), 101.0),
+    ]
+
+
+def test_ingest_yahoo_deduplicates_symbols(tmp_path: Path) -> None:
+    class CountingFetcher:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def fetch(self, url: str) -> bytes:
+            self.calls += 1
+            return _yahoo_payload([15000.0, 15100.0, 15200.0])
+
+    db_path = tmp_path / "dedupe.duckdb"
+    fetcher = CountingFetcher()
+    summary = ingest_yahoo(db_path, symbols=["IDR=X", "IDR=X"], fetcher=fetcher)
+    assert fetcher.calls == 1
+    assert summary["series"] == 1
+    assert summary["observations"] == 3
+    assert len(summary["details"]) == 1
+
+
+def test_ingest_replaces_sample_series_and_invalidates_forecasts(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "fmcg.duckdb"
+    run_seed(db_path, as_of=date(2026, 12, 19))
+    conn = duckdb.connect(str(db_path))
+    conn.execute(
+        "INSERT INTO forecasts VALUES ('a:global:usd-idr', DATE '2026-12-20', 1, "
+        "1,2,3,4,5,6,7,8,9, 'old-model', '2026-12-19T00:00:00Z')"
+    )
+    conn.close()
+
+    csv_path = tmp_path / "usd.csv"
+    csv_path.write_text("ts,value\n2026-12-18,16000\n2026-12-19,16100\n", encoding="utf-8")
+    summary = ingest_csv(
+        db_path,
+        csv_path,
+        series_id="a:global:usd-idr",
+        lens="A",
+        frequency="daily",
+        title="Kurs USD/IDR (JISDOR)",
+        unit="IDR/USD",
+        source="BI JISDOR",
+        category="komoditas global & kurs",
+    )
+    assert summary["observations"] == 2
+    conn = duckdb.connect(str(db_path), read_only=True)
+    try:
+        rows = conn.execute(
+            "SELECT ts, value FROM observations WHERE series_id = 'a:global:usd-idr' ORDER BY ts"
+        ).fetchall()
+        assert rows == [(date(2026, 12, 18), 16000.0), (date(2026, 12, 19), 16100.0)]
+        source = conn.execute(
+            "SELECT source FROM series WHERE id = 'a:global:usd-idr'"
+        ).fetchone()
+        assert source == ("BI JISDOR",)
+        forecasts = conn.execute(
+            "SELECT COUNT(*) FROM forecasts WHERE series_id = 'a:global:usd-idr'"
+        ).fetchone()[0]
+        assert forecasts == 0
+        other_samples = conn.execute(
+            "SELECT COUNT(*) FROM observations WHERE series_id = 'a:pangan:beras-medium'"
+        ).fetchone()[0]
+        assert other_samples > 3000
+    finally:
+        conn.close()
+
+
+def test_ingest_rejects_prefix_mismatch_metadata_and_future_dates(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "fmcg.duckdb"
+    run_seed(db_path, as_of=date(2026, 12, 19))
+    csv_path = tmp_path / "data.csv"
+    csv_path.write_text("ts,value\n2026-12-19,10\n", encoding="utf-8")
+
+    common = {
+        "db_path": db_path,
+        "csv_path": csv_path,
+        "series_id": "a:test:series",
+        "lens": "A",
+        "frequency": "daily",
+        "title": "Test",
+        "unit": "IDR/kg",
+        "source": "Test source",
+        "category": "",
+    }
+    with pytest.raises(ValueError, match="diawali"):
+        ingest_csv(**{**common, "lens": "B"})
+    with pytest.raises(ValueError, match="terlalu panjang"):
+        ingest_csv(**{**common, "title": "x" * 201})
+    with pytest.raises(ValueError, match="tidak boleh kosong"):
+        ingest_csv(**{**common, "unit": ""})
+    with pytest.raises(ValueError, match="sudah ada"):
+        ingest_csv(
+            **{
+                **common,
+                "series_id": "a:makro:inflasi-ihk",
+                "frequency": "daily",
+                "title": "Hijack",
+            }
+        )
+
+    future_csv = tmp_path / "future.csv"
+    future_csv.write_text("ts,value\n2099-01-01,10\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="masa depan"):
+        ingest_csv(**{**common, "csv_path": future_csv})
+
+
+def test_watchlist_rejects_cross_lens_ids_and_reports_type_errors(
+    tmp_path: Path,
+) -> None:
+    hijack = tmp_path / "hijack.json"
+    hijack.write_text(
+        json.dumps(
+            [
+                {
+                    "series_id": "a:makro:inflasi-ihk",
+                    "title": "Hijack",
+                    "unit": "IDR/pcs",
+                    "url": "https://shop.example/x",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="c:sku:"):
+        load_watchlist(hijack)
+
+    good_html = (
+        '<script type="application/ld+json">'
+        '{"@type":"Product","offers":{"price":3500,"priceCurrency":"IDR"}}'
+        "</script>"
+    )
+    bool_html = (
+        '<script type="application/ld+json">'
+        '{"@type":"Product","offers":{"price":true,"priceCurrency":"IDR"}}'
+        "</script>"
+    )
+    watchlist = tmp_path / "watchlist.json"
+    watchlist.write_text(
+        json.dumps(
+            [
+                {
+                    "series_id": "c:sku:good",
+                    "title": "Good",
+                    "unit": "IDR/pcs",
+                    "url": "https://shop.example/good",
+                },
+                {
+                    "series_id": "c:sku:bool",
+                    "title": "Bool",
+                    "unit": "IDR/pcs",
+                    "url": "https://shop.example/bool",
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    db_path = tmp_path / "fmcg.duckdb"
+    summary = ingest_sku(
+        db_path,
+        watchlist,
+        fetcher=FakeFetcher(
+            {"good": good_html.encode(), "bool": bool_html.encode()}
+        ),
+        as_of=date(2026, 12, 19),
+    )
+    assert summary["series"] == 1
+    assert summary["failed"] == 1
+    assert summary["errors"][0]["series_id"] == "c:sku:bool"
+
+
+def test_ingest_write_is_atomic_on_fresh_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fmcg_forecast.ingest as ingest_module
+
+    db_path = tmp_path / "fresh.duckdb"
+
+    def failing_upsert(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ingest_module, "_upsert_points", failing_upsert)
+    meta = {
+        "id": "a:test:series",
+        "lens": "A",
+        "frequency": "daily",
+        "title": "Test",
+        "unit": "IDR/kg",
+        "source": "Test",
+        "category": "",
+        "updated_at": "2026-12-19T00:00:00Z",
+    }
+    with pytest.raises(RuntimeError, match="boom"):
+        ingest_module._write_series(
+            db_path, [(meta, [(date(2026, 12, 19), 1.0)], "Test")], mode="replace"
+        )
+    conn = duckdb.connect(str(db_path), read_only=True)
+    try:
+        tables = conn.execute(
+            "SELECT COUNT(*) FROM information_schema.tables"
+        ).fetchone()[0]
+        assert tables == 0
+    finally:
+        conn.close()
