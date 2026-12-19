@@ -803,6 +803,19 @@ mod tests {
     }
 
     #[test]
+    fn busy_guard_rejects_concurrent_runs_and_releases_on_drop() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let guard = BusyGuard::acquire(&FLAG, "Job").expect("first acquire");
+        let error = BusyGuard::acquire(&FLAG, "Job")
+            .err()
+            .expect("second must fail");
+        assert!(error.contains("masih berjalan"));
+        drop(guard);
+        let again = BusyGuard::acquire(&FLAG, "Job").expect("reacquire after drop");
+        drop(again);
+    }
+
+    #[test]
     fn run_with_timeout_reports_success_and_timeout() {
         let mut ok = Command::new("sh");
         ok.arg("-c").arg("printf ok");

@@ -147,6 +147,11 @@ def test_seed_rejects_dates_before_history_window(tmp_path: Path) -> None:
         run_seed(tmp_path / "fmcg.duckdb", as_of=date(2015, 12, 31))
 
 
+def test_seed_rejects_future_dates(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="masa depan"):
+        run_seed(tmp_path / "fmcg.duckdb", as_of=date(2099, 1, 1))
+
+
 def test_snapshot_rejects_non_finite_values(tmp_path: Path) -> None:
     db_path = tmp_path / "fmcg.duckdb"
     run_seed(db_path, as_of=date(2026, 12, 19))

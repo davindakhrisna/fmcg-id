@@ -499,6 +499,16 @@ async function main() {
 		console.log("in-progress upload isolation ok");
 
 		// --- OAuth registration ---
+		const oversizedRegistration = await fetch(`${base}/oauth/register`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				client_name: "x".repeat(40 * 1024),
+				redirect_uris: [redirectUri],
+			}),
+		});
+		assert.equal(oversizedRegistration.status, 413);
+
 		const badRegistration = await fetch(`${base}/oauth/register`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
@@ -751,6 +761,21 @@ async function main() {
 		console.log("confidential client auth ok");
 
 		// --- MCP protocol, origin, tools ---
+		const oversizedMcp = await fetch(`${base}/mcp`, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${confTokens.access_token}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 1,
+				method: "ping",
+				params: { padding: "x".repeat(70 * 1024) },
+			}),
+		});
+		assert.equal(oversizedMcp.status, 413);
+
 		const preflightNoOrigin = await fetch(`${base}/mcp`, { method: "OPTIONS" });
 		assert.equal(preflightNoOrigin.status, 204);
 		const preflightAllowed = await fetch(`${base}/mcp`, {

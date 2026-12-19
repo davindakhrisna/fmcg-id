@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { axisTickStyle, buildChartModel } from "./chart";
 import {
 	type SeriesBundle,
+	sparklinePoints,
 	summarizeHorizonEvents,
 	summarizeSeries,
 } from "./data";
@@ -143,5 +144,26 @@ describe("forecast horizon calendar events", () => {
 			"monthly",
 		);
 		expect(labels).toEqual(["Natal", "2× gajian"]);
+	});
+});
+
+describe("sparklinePoints", () => {
+	it("returns empty path for fewer than two points and normalized coordinates otherwise", () => {
+		expect(sparklinePoints([], 54, 18, 30)).toBe("");
+		expect(sparklinePoints([{ ts: "2026-12-19", value: 10 }], 54, 18, 30)).toBe(
+			"",
+		);
+		const points = [
+			{ ts: "2026-12-17", value: 10 },
+			{ ts: "2026-12-18", value: 15 },
+			{ ts: "2026-12-19", value: 20 },
+		];
+		const path = sparklinePoints(points, 54, 18, 30);
+		const coordinates = path.split(" ").map((pair) => pair.split(","));
+		expect(coordinates).toEqual([
+			["0.0", "18.0"],
+			["27.0", "9.0"],
+			["54.0", "0.0"],
+		]);
 	});
 });

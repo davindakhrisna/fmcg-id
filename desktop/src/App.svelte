@@ -8,6 +8,7 @@ import {
 	pushSnapshotToCloud,
 	runForecastSidecar,
 } from "./lib/backend";
+import { cloudStateLabel, computeCloudState } from "./lib/cloud";
 import { buildBundles, type SeriesBundle, summarizeSeries } from "./lib/data";
 import ForecastCard from "./lib/ForecastCard.svelte";
 import {
@@ -70,34 +71,8 @@ let localUpdatedAt = $derived.by(() => {
 	}
 	return latest || null;
 });
-type CloudState = "online" | "offline" | "idle" | "stale";
-
-function computeCloudState(
-	status: CloudStatus | null,
-	updatedAt: string | null,
-): CloudState {
-	if (status?.offline) return "offline";
-	if (!status?.synced) return "idle";
-	if (
-		status.snapshot_generated_at &&
-		updatedAt &&
-		updatedAt > status.snapshot_generated_at
-	) {
-		return "stale";
-	}
-	return "online";
-}
-
 let cloudState = $derived(computeCloudState(cloud, localUpdatedAt));
-let cloudLabel = $derived(
-	cloudState === "offline"
-		? "Worker offline"
-		: cloudState === "stale"
-			? "Cloud perlu push"
-			: cloudState === "online"
-				? "Cloud tersinkron"
-				: "Cloud belum sinkron",
-);
+let cloudLabel = $derived(cloudStateLabel(cloudState));
 
 function messageOf(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
