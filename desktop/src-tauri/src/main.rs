@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cloudflare;
+mod maintenance;
 
 use std::fs;
 use std::io::{BufWriter, Read, Write};
@@ -155,6 +156,8 @@ struct RuntimeConfig {
     desktop_id: Option<String>,
     #[serde(default)]
     bps_api_key: Option<String>,
+    #[serde(default)]
+    last_app_version: Option<String>,
     #[serde(default, skip_serializing)]
     cloudflare_api_token: Option<String>,
 }
@@ -206,6 +209,40 @@ fn save_config(config: &RuntimeConfig) -> Result<(), String> {
         let _ = fs::set_permissions(&temp, permissions);
     }
     fs::rename(&temp, &path).map_err(|error| format!("gagal menyimpan konfigurasi: {error}"))
+}
+
+fn needs_data_migration(
+    db_present: bool,
+    last_app_version: Option<&str>,
+    current_version: &str,
+) -> bool {
+    db_present && last_app_version != Some(current_version)
+}
+
+fn should_use_linux_x11_backend(
+    wayland_display: Option<&str>,
+    x11_display: Option<&str>,
+    gdk_backend: Option<&str>,
+) -> bool {
+    let has_wayland = wayland_display.is_some_and(|value| !value.trim().is_empty());
+    let has_x11 = x11_display.is_some_and(|value| !value.trim().is_empty());
+    let explicit = gdk_backend.is_some_and(|value| !value.trim().is_empty());
+    has_wayland && has_x11 && !explicit
+}
+
+fn configure_linux_display_backend() {
+    #[cfg(target_os = "linux")]
+    {
+        let wayland = std::env::var("WAYLAND_DISPLAY").ok();
+        let x11 = std::env::var("DISPLAY").ok();
+        let gdk = std::env::var("GDK_BACKEND").ok();
+        if should_use_linux_x11_backend(wayland.as_deref(), x11.as_deref(), gdk.as_deref()) {
+            // WebKitGTK on native Wayland can report a negative device scale factor
+            // on compositors such as Hyprland, collapsing the layout to zero width.
+            // XWayland keeps the viewport correct whenever an X11 display is present.
+            std::env::set_var("GDK_BACKEND", "x11");
+        }
+    }
 }
 
 fn db_path() -> PathBuf {
@@ -776,13 +813,22 @@ fn get_app_info(app: tauri::AppHandle) -> Value {
         .ok()
         .and_then(|guard| guard.clone())
         .is_some_and(|value| !value.is_empty());
+    let version = app.package_info().version.to_string();
+    let db_health = database_health(&db_path());
+    let db_present = matches!(
+        db_health,
+        DatabaseHealth::Healthy | DatabaseHealth::Unavailable(_)
+    );
+    let migrated = needs_data_migration(
+        db_present,
+        config.last_app_version.as_deref(),
+        version.as_str(),
+    );
     json!({
-        "version": app.package_info().version.to_string(),
+        "version": version,
         "db_path": db_path().display().to_string(),
-        "db_present": matches!(
-            database_health(&db_path()),
-            DatabaseHealth::Healthy | DatabaseHealth::Unavailable(_)
-        ),
+        "db_present": db_present,
+        "needs_migration": migrated,
         "sync_url": sync_base,
         "cloud_configured": cloud_configured,
         "mcp_url": format!("{sync_base}/mcp"),
@@ -839,7 +885,7 @@ fn open_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn bootstrap_data() -> Result<Value, String> {
+async fn bootstrap_data(app: tauri::AppHandle) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = BusyGuard::acquire(&SETUP_RUNNING, "Setup data")?;
         let path = db_path();
@@ -875,8 +921,15 @@ async fn bootstrap_data() -> Result<Value, String> {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!("init data gagal: {}", stderr.trim()));
         }
+        let version = app.package_info().version.to_string();
+        let mut config = load_config();
+        if config.last_app_version.as_deref() != Some(version.as_str()) {
+            config.last_app_version = Some(version.clone());
+            save_config(&config)?;
+        }
         Ok(json!({
             "created": created,
+            "migrated_version": version,
             "db_path": path.display().to_string(),
             "backup_path": backup_path,
         }))
@@ -1038,6 +1091,7 @@ fn provision_cloud(
         subdomain: Some(result.subdomain.clone()),
         desktop_id: Some(desktop_id()),
         bps_api_key: existing.bps_api_key.clone(),
+        last_app_version: existing.last_app_version.clone(),
         cloudflare_api_token: None,
     };
     save_config(&config)?;
@@ -1140,6 +1194,7 @@ async fn cloud_disconnect() -> Result<(), String> {
         let config = RuntimeConfig {
             desktop_id: Some(desktop_id()),
             bps_api_key: existing.bps_api_key,
+            last_app_version: existing.last_app_version,
             ..RuntimeConfig::default()
         };
         save_config(&config)
@@ -1542,6 +1597,7 @@ fn save_export(app: tauri::AppHandle, filename: String, content: String) -> Resu
 }
 
 fn main() {
+    configure_linux_display_backend();
     tauri::Builder::default()
         .setup(|app| {
             let app_data = app.path().app_data_dir().map_err(|error| {
@@ -1584,7 +1640,15 @@ fn main() {
             run_forecast,
             push_snapshot,
             export_dashboard_csv,
-            save_export
+            save_export,
+            maintenance::check_app_update,
+            maintenance::get_storage_usage,
+            maintenance::clean_storage,
+            maintenance::get_sku_watchlist,
+            maintenance::add_sku_watchlist_item,
+            maintenance::remove_sku_watchlist_item,
+            maintenance::reset_sku_watchlist,
+            maintenance::ingest_sku_watchlist
         ])
         .run(tauri::generate_context!())
         .expect("error while running Open FMCG desktop");
@@ -2071,5 +2135,42 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(!alive, "descendant process {pid} should have been killed");
+    }
+
+    #[test]
+    fn data_migration_runs_when_version_changes_for_existing_database() {
+        assert!(needs_data_migration(true, None, "0.2.0"));
+        assert!(needs_data_migration(true, Some("0.1.0"), "0.2.0"));
+        assert!(!needs_data_migration(true, Some("0.2.0"), "0.2.0"));
+        assert!(!needs_data_migration(false, None, "0.2.0"));
+    }
+
+    #[test]
+    fn linux_wayland_uses_x11_only_when_available_and_not_overridden() {
+        assert!(should_use_linux_x11_backend(
+            Some("wayland-1"),
+            Some(":0"),
+            None
+        ));
+        assert!(!should_use_linux_x11_backend(
+            Some("wayland-1"),
+            None,
+            None
+        ));
+        assert!(!should_use_linux_x11_backend(
+            None,
+            Some(":0"),
+            None
+        ));
+        assert!(!should_use_linux_x11_backend(
+            Some("wayland-1"),
+            Some(":0"),
+            Some("wayland")
+        ));
+        assert!(!should_use_linux_x11_backend(
+            Some("wayland-1"),
+            Some(":0"),
+            Some("x11")
+        ));
     }
 }

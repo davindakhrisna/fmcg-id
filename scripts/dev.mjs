@@ -39,7 +39,7 @@ function hasTool(command) {
 for (const tool of ["uv", "node", "npx"]) {
 	if (!hasTool(tool)) {
 		console.error(
-			`Tool '${tool}' tidak ada di PATH. Pasang ${tool} lalu jalankan ulang.`,
+			`Tool '${tool}' is not in PATH. Install ${tool} and try again.`,
 		);
 		process.exit(1);
 	}
@@ -75,7 +75,7 @@ const vars = readDevVars(workerVars);
 const syncToken = process.env.OPEN_FMCG_SYNC_TOKEN || vars.SYNC_TOKEN;
 const ownerPassword = vars.OWNER_PASSWORD;
 if (!syncToken || !ownerPassword) {
-	console.error("worker/.dev.vars harus berisi SYNC_TOKEN dan OWNER_PASSWORD.");
+	console.error("worker/.dev.vars must contain SYNC_TOKEN and OWNER_PASSWORD.");
 	process.exit(1);
 }
 
@@ -85,7 +85,7 @@ const localPort = localMatch ? localMatch[1] : "8787";
 
 for (const dir of ["worker", "desktop"]) {
 	if (!existsSync(join(root, dir, "node_modules"))) {
-		console.log(`Menginstal dependensi ${dir}...`);
+		console.log(`Installing dependencies for ${dir}...`);
 		run("npm", ["install", "--no-audit", "--no-fund"], {
 			cwd: join(root, dir),
 			shell: isWindows,
@@ -94,7 +94,7 @@ for (const dir of ["worker", "desktop"]) {
 }
 
 const dbPath = join(root, "desktop", "data", "open-fmcg.duckdb");
-console.log("Menyiapkan schema DuckDB tanpa data sampel...");
+console.log("Preparing empty DuckDB schema...");
 run(
 	"uv",
 	[
@@ -117,7 +117,7 @@ const modelPath = join(
 );
 if (!existsSync(modelPath) && process.env.OPEN_FMCG_SKIP_MODEL !== "1") {
 	console.log(
-		"Mengunduh model TimesFM 3.0 ONNX (mixed INT8, sekitar 509 MB)...",
+		"Downloading TimesFM 3.0 ONNX model (mixed INT8, about 509 MB)...",
 	);
 	run("uv", ["run", "--project", "sidecar", "open-fmcg-fetch-model"], {
 		shell: isWindows,
@@ -125,7 +125,7 @@ if (!existsSync(modelPath) && process.env.OPEN_FMCG_SKIP_MODEL !== "1") {
 }
 
 if (existsSync(modelPath) && process.env.OPEN_FMCG_SKIP_FORECAST !== "1") {
-	console.log("Menjalankan forecast TimesFM lokal...");
+	console.log("Running local TimesFM forecast...");
 	const forecast = spawnSync(
 		"uv",
 		["run", "--project", "sidecar", "open-fmcg-forecast"],
@@ -133,7 +133,7 @@ if (existsSync(modelPath) && process.env.OPEN_FMCG_SKIP_FORECAST !== "1") {
 	);
 	if (forecast.status !== 0) {
 		console.warn(
-			`  peringatan: forecast dilewati (${(forecast.stderr ?? "").trim()})`,
+			`  warning: forecast skipped (${(forecast.stderr ?? "").trim()})`,
 		);
 	}
 }
@@ -163,14 +163,14 @@ async function workerReady() {
 }
 
 if (localWorker) {
-	console.log("Menerapkan migrasi D1 lokal...");
+	console.log("Applying local D1 migrations...");
 	run(
 		"npx",
 		["wrangler", "d1", "migrations", "apply", "open-fmcg", "--local"],
 		{ cwd: join(root, "worker"), shell: isWindows },
 	);
 	if (!(await workerReady())) {
-		console.log(`Menjalankan Cloudflare Worker lokal di ${syncUrl}...`);
+		console.log(`Starting local Cloudflare Worker at ${syncUrl}...`);
 		const log = join(root, ".cache", "worker.log");
 		const out = await import("node:fs").then((fs) => fs.openSync(log, "w"));
 		workerProcess = spawn(
@@ -191,14 +191,14 @@ if (localWorker) {
 			await new Promise((resolve) => setTimeout(resolve, 250));
 		}
 		if (!ready) {
-			console.error("Worker gagal start; cek .cache/worker.log");
+			console.error("Worker failed to start; check .cache/worker.log");
 			stopWorker();
 			process.exit(1);
 		}
 	}
 } else if (!(await workerReady())) {
 	console.error(
-		`Worker remote di ${syncUrl} tidak merespons. Cek koneksi dan URL deploy.`,
+		`Remote Worker at ${syncUrl} did not respond. Check network and deploy URL.`,
 	);
 	process.exit(1);
 }
@@ -207,7 +207,7 @@ if (
 	process.env.OPEN_FMCG_SKIP_PUSH !== "1" &&
 	(localWorker || process.env.OPEN_FMCG_AUTO_PUSH === "1")
 ) {
-	console.log("Mengirim snapshot ringkas ke Worker...");
+	console.log("Pushing compact snapshot to Worker...");
 	const snapshot = join(root, ".cache", "cloud-snapshot.json");
 	const snapshotResult = spawnSync(
 		"uv",
@@ -227,26 +227,26 @@ if (
 		);
 		if (push.status !== 0) {
 			console.warn(
-				"  peringatan: push awal gagal; aplikasi tetap jalan. Gunakan Push snapshot di aplikasi.",
+				"  warning: initial push failed; continuing. Use Push snapshot in the app.",
 			);
 		}
 	}
 }
 
 console.log("");
-console.log("Open FMCG siap:");
+console.log("Open FMCG is ready:");
 console.log(`  Worker MCP : ${syncUrl}/mcp`);
 console.log(`  OAuth login: ${syncUrl}/oauth/authorize`);
 if (localWorker) {
 	console.log(
 		createdVars
-			? `  Owner pass : ${ownerPassword} (tersimpan di worker/.dev.vars)`
+			? `  Owner pass : ${ownerPassword} (saved in worker/.dev.vars)`
 			: "  Owner pass : lihat worker/.dev.vars",
 	);
 }
 
 if (mode === "web") {
-	console.log("Menyiapkan dashboard.json untuk pratinjau web...");
+	console.log("Preparing dashboard.json for web preview...");
 	run(
 		"uv",
 		[

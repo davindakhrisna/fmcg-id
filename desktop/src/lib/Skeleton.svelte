@@ -1,7 +1,7 @@
 <script lang="ts">
 import { type Locale, t } from "./i18n";
 
-type Variant = "price" | "chart" | "demand" | "analysis" | "settings";
+type Variant = "price" | "chart" | "demand" | "analysis" | "guide" | "settings";
 
 let {
 	variant,

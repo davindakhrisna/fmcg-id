@@ -41,13 +41,17 @@ Python sidecar (sidecar/, uv)
 | `desktop/src/lib/SeriesList.svelte` | Lens-scoped series list with sparklines and change |
 | `desktop/src/lib/ForecastCard.svelte` | Quantile ladder, model/time, horizon calendar events |
 | `desktop/src/lib/SyncCard.svelte` | Local DB stats, forecast coverage, cloud status, actions |
-| `desktop/src/lib/Skeleton.svelte` | Ruled loading skeletons for initial workspace, lazy views, and chart |
+| `desktop/src/lib/Skeleton.svelte` | Ruled loading skeletons for initial workspace, lazy views, guide, and chart |
+| `desktop/src/lib/Select.svelte` | Shared accessible custom listbox dropdown used across all views |
+| `desktop/src/lib/GuidePage.svelte` | Detailed setup guide from Cloudflare token to ChatGPT MCP |
+| `desktop/src/lib/HeatmapBoard.svelte` | Market heatmap of all series with All/A/B/C lens filter and heat intensity by recent change |
 | `desktop/src/lib/chart.ts` | Pure chart option builder + event bucketing |
 | `desktop/src/lib/data.ts` | Bundle builder, series summary, sparkline, horizon event helper |
 | `desktop/src/lib/format.ts`, `cloud.ts` | Formatting, period math, cloud freshness state |
 | `desktop/src/lib/i18n.ts` | Indonesian/English copy, locale persistence, document title |
 | `desktop/src-tauri/src/main.rs` | Tauri commands, DuckDB queries, process-group timeout, chunked push |
 | `desktop/src-tauri/src/cloudflare.rs` | Native Cloudflare setup: token validation, D1, Worker upload, secrets |
+| `desktop/src-tauri/src/maintenance.rs` | App update check, safe storage cleanup, and SKU watchlist management |
 | `desktop/src-tauri/tauri.conf.json` | Window config, strict CSP; release overrides in `tauri.release.conf.json` |
 | `sidecar/open_fmcg_forecast/model.py` | Pinned TimesFM 3.0 ONNX adapter (min 128 context) |
 | `sidecar/open_fmcg_forecast/forecast.py` | Short RO read, inference, short-RW transactional write, skip reasons |
@@ -72,6 +76,7 @@ Python sidecar (sidecar/, uv)
 | `scripts/dev.sh` | One-command local runner (Tauri or web), local/remote Worker aware |
 | `scripts/push-snapshot.mjs` | Chunked snapshot push helper |
 | `data/watchlist.example.json` | SKU watchlist shape for `open-fmcg-ingest sku` |
+| `data/sku-watchlist.default.json` | Four-category default SKU watchlist seed |
 | `docs/FEATURE.md` | This feature map |
 
 ## Data lenses & frequencies
@@ -144,12 +149,12 @@ nix develop -c bash -c 'cd desktop && npx tauri build --debug --no-bundle'
 
 - `worker/scripts/e2e.mjs`: chunked sync/validation/isolation/supersede, OAuth PKCE/resource/scope/revocation/family reuse, MCP tools/protocol/origin/body limits, CORS, login lockout.
 - `sidecar/tests/`: 71 pytest tests covering model integrity/real ONNX, forecast validation ordering, dates/trading days/short series, seed rollback/force, snapshot compaction/preflight, ingestion (PIHPS, Google Trends, Yahoo, IDNFinancials, CSV, SKU), calendar, backup restore/rollback, DB retries, CLI, and design/branding/docs contract.
-- `desktop/src/lib/*.test.ts`: 43 vitest tests covering chart event bucketing, horizon events, period math, series summary, sparklines, cloud freshness states, analysis metrics (1Y change, volatility, margins, sorting), demand categories/themes/period growth, CSV escaping/export builders, export naming, settings rendering, and skeleton loading states.
-- `desktop/src-tauri/src/main.rs` and `cloudflare.rs` tests: 25 Rust tests covering DuckDB queries, payload contract, cloud compaction, timeout + descendant kill, single-flight guard, export filename validation/collision, script/subdomain validation, D1 SQL splitting, and BPS key config.
+- `desktop/src/lib/*.test.ts`: 46 vitest tests covering chart event bucketing, horizon events, period math, series summary, sparklines, cloud freshness states, analysis metrics (1Y change, volatility, margins, sorting), demand categories/themes/period growth, CSV escaping/export builders, export naming, settings rendering, skeleton loading states, and custom Select behavior.
+- `desktop/src-tauri/src/main.rs`, `cloudflare.rs`, and `maintenance.rs` tests: 32 Rust tests covering DuckDB queries, payload contract, cloud compaction, timeout + descendant kill, single-flight guard, export filename validation/collision, script/subdomain validation, D1 SQL splitting, BPS key config, update version comparison, cleanup safety, SKU watchlist validation/seeding, data migration version checks, and Linux X11 fallback selection.
 
 ## Not yet done / user-side
 
-- Native Cloudflare setup requires an API token with Workers Scripts:Edit, D1:Edit, and ideally Account Settings:Read (or an explicit Account ID); production OAuth/MCP smoke test against a real account requires Cloudflare access.
+- Native Cloudflare setup requires an API token with Workers Scripts:Edit, D1:Edit, and Account Settings:Read or an explicit Account ID; run the production OAuth/MCP smoke test after remote provisioning.
 - Cross-platform release workflow builds unsigned installers; real signing certificates and fresh-machine installer verification remain.
 - Automatic BPS API ingestion is not implemented; the key can be stored in Settings while official CSV import remains the fallback.
-- Lens C retail SKU data remains empty until public JSON-LD product URLs are supplied or marketplace API credentials exist.
+- Default SKU watchlist seed uses public product URLs; price history still depends on successful JSON-LD scraping or marketplace API credentials.

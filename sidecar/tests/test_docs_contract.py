@@ -68,8 +68,11 @@ def test_readme_and_english_docs_layout() -> None:
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     assert "docs/assets/logo.svg" in readme
     assert "docs/README.md" in readme
-    assert "## Penggunaan singkat" in readme
-    assert "## Setup API keys" in readme
+    assert "## Cara membuka aplikasi" in readme
+    assert "## Setup Cloudflare" in readme
+    assert "## Setup BPS" in readme
+    assert "> [!" in readme
+    assert "docs/GUIDE.md" in readme
     assert "docs/DEVELOPMENT.md" in readme
     for char in BANNED_CHARS:
         assert char not in readme
@@ -77,6 +80,7 @@ def test_readme_and_english_docs_layout() -> None:
     docs = REPO_ROOT / "docs"
     for name in (
         "README.md",
+        "GUIDE.md",
         "DEVELOPMENT.md",
         "CLOUD.md",
         "DATA.md",

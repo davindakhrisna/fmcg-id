@@ -23,3 +23,6 @@ desktop/public/dashboard.json
 desktop/src-tauri/.release-config.json
 desktop/src-tauri/binaries/
 .tmp/
+
+.agents/
+skills-lock.json

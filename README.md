@@ -1,46 +1,45 @@
-<p align="left">
-  <img src="docs/assets/logo.svg" alt="Logo Open FMCG" width="64" height="64" />
-</p>
+<img src="docs/assets/logo.svg" width="72" height="72" alt="Logo Open FMCG" align="right" />
 
 # Open FMCG
 
-Aplikasi desktop analitik harga, permintaan, dan laporan keuangan FMCG Indonesia. Data tersimpan lokal di DuckDB, forecast berjalan lokal dengan TimesFM, dan snapshot read-only bisa diakses lewat MCP Cloudflare Worker.
+Aplikasi desktop untuk melihat harga pangan, tren permintaan, saham FMCG, laporan keuangan emiten, dan harga produk ritel di Indonesia.
 
-**Dokumentasi pengembangan (English):** [docs/README.md](docs/README.md) | [Development](docs/DEVELOPMENT.md) | [Cloud services](docs/CLOUD.md) | [Data sources](docs/DATA.md) | [Feature map](docs/FEATURE.md)
+Semua data tersimpan di komputer kamu sendiri. Jika mau, data bisa disalin ke Cloudflare agar bisa dibaca ChatGPT.
 
-## Prasyarat
+**Dokumentasi lengkap (English):** [Semua dokumen](docs/README.md) | [Panduan setup](docs/GUIDE.md) | [Pengembangan](docs/DEVELOPMENT.md) | [Data](docs/DATA.md)
 
-- Nix dengan flake dan direnv (disarankan), atau Rust, Node.js 22+, `uv`, dan dependensi sistem Tauri
-- Model TimesFM diunduh dari aplikasi lewat Settings atau `uv run open-fmcg-fetch-model`
+## Yang bisa dilakukan
 
-## Menjalankan aplikasi
+- Melihat harga pangan harian dari Bank Indonesia.
+- Melihat tren pencarian Google untuk makanan, minuman, kecantikan, kesehatan, dan ibu & bayi.
+- Melihat harga saham dan laporan keuangan emiten FMCG.
+- Membuat forecast atau perkiraan harga dengan model lokal.
+- Menyimpan daftar produk sendiri untuk dipantau harganya.
+- Mengekspor data ke CSV.
+- Menghubungkan data ke ChatGPT lewat konektor Cloudflare.
+
+## Cara membuka aplikasi
+
+Pilih salah satu:
+
+1. **Pakai installer**: buka halaman rilis di `https://github.com/davindakhrisna/open-fmcg/releases`, unduh installer sesuai sistem operasi (Windows, macOS, atau Linux), lalu pasang seperti aplikasi biasa.
+2. **Jalankan dari kode**: buka terminal di folder proyek, lalu jalankan:
 
 ```bash
-direnv allow
 nix develop -c bash scripts/dev.sh tauri
 ```
 
-Atau tanpa wrapper Unix:
+Kalau tidak memakai Nix:
 
 ```bash
 node scripts/dev.mjs tauri
 ```
 
-Pratinjau web di browser:
+Saat pertama dibuka, database masih kosong. Itu normal.
 
-```bash
-node scripts/dev.mjs web
-```
+## Mengisi data
 
-## Penggunaan singkat
-
-1. Pilih lensa di panel kiri: `A` (harga pangan, makro, global), `B` (emiten FMCG), atau `C` (watchlist SKU ritel).
-2. Buka halaman `Harga` untuk chart, forecast, dan ekspor CSV seri terpilih.
-3. Buka `Permintaan` untuk sinyal demand, kategori, tema, dan perbandingan periode bulanan.
-4. Buka `Lintas seri` untuk perbandingan seri, ringkasan lensa, dan margin emiten.
-5. Buka `Pengaturan` untuk model, sinkronisasi cloud, BPS key, dan info runtime lokal.
-
-Database baru selalu kosong. Isi data nyata dari folder `sidecar`:
+Buka terminal di folder `sidecar`, lalu jalankan perintah yang diinginkan:
 
 ```bash
 cd sidecar
@@ -50,38 +49,109 @@ uv run open-fmcg-ingest yahoo --range 10y
 uv run open-fmcg-ingest financials
 ```
 
-Format CSV, watchlist SKU, sumber data, dan batasan tiap konektor ada di [docs/DATA.md](docs/DATA.md).
+Artinya:
 
-## Setup API keys
+- `pihps`: mengambil harga pangan dari Bank Indonesia.
+- `trends`: mengambil tren pencarian Google.
+- `yahoo`: mengambil harga saham dan kurs.
+- `financials`: mengambil pendapatan dan laba emiten FMCG.
 
-### Cloudflare Worker dan D1
+Data bisa diisi ulang kapan saja. Cara lain lewat file CSV ada di [docs/DATA.md](docs/DATA.md).
 
-Fitur ini opsional untuk sinkronisasi snapshot, OAuth, dan MCP.
+## Menggunakan aplikasi
 
-1. Buat API token di `https://dash.cloudflare.com/profile/api-tokens` dengan izin `Workers Scripts:Edit`, `D1:Edit`, dan `Account Settings:Read`.
-2. Buka `Pengaturan` > `Layanan serverless`.
-3. Isi `Cloudflare API token`. `Account ID` dan `workers.dev subdomain` boleh dikosongkan bila token hanya mengakses satu akun.
-4. Klik `Deploy Worker ke Cloudflare`. Aplikasi membuat/migrasi D1, mengunggah Worker, menyiapkan secret, dan mengirim snapshot awal.
-5. Setelah selesai, bagikan `MCP URL` dan `OAuth URL` ke klien MCP. Owner password ditampilkan di panel yang sama.
+- **Harga**: pilih seri di sebelah kiri untuk melihat grafik. Tombol ekspor menyimpan CSV.
+- **Heatmap**: ada di atas pilihan Food & Macro. Lihat seri mana yang sedang naik atau turun paling kuat, lalu filter Semua, A, B, atau C. Klik kotak untuk membuka grafiknya.
+- **Permintaan**: lihat ringkasan permintaan per kategori dan bandingkan periode bulanan.
+- **Lintas seri**: lihat semua data sekaligus, bandingkan, dan cek margin emiten.
+- **Panduan**: instruksi langkah demi langkah untuk orang awam, dari Cloudflare sampai ChatGPT.
+- **Pengaturan**: tempat mengatur kunci API, update aplikasi, kebersihan penyimpanan, dan daftar produk SKU.
 
-Token Cloudflare tidak disimpan ke disk. Jangan pernah commit token atau file config lokal. Jika token pernah dibagikan lewat chat, rotasi token setelah setup. Detail arsitektur, izin, dan troubleshooting ada di [docs/CLOUD.md](docs/CLOUD.md).
+## Setup Cloudflare untuk ChatGPT
 
-### BPS Web API
+Bagian ini hanya perlu jika kamu ingin ChatGPT membaca data Open FMCG. Kamu butuh akun Cloudflare gratis.
 
-1. Ambil key gratis di `https://webapi.bps.go.id/developer/`.
-2. Buka `Pengaturan` > `BPS Web API key`.
-3. Tempel key lalu klik `Simpan BPS key`.
+1. Buka halaman `https://dash.cloudflare.com/profile/api-tokens`.
+2. Klik **Create Token**, lalu pilih **Create Custom Token**.
+3. Beri nama bebas, misalnya `open-fmcg`.
+4. Tambahkan tiga izin:
+   - **Workers Scripts: Edit**
+   - **D1: Edit**
+   - **Account Settings: Read**
+5. Pilih akun Cloudflare kamu, klik **Continue to summary**, lalu **Create Token**.
+6. Salin kunci yang muncul, lalu buka aplikasi di halaman **Pengaturan** > **Layanan serverless**.
+7. Tempel kunci tadi, lalu klik **Deploy Worker ke Cloudflare**. Tunggu sampai selesai.
+8. Kalau berhasil, akan muncul **MCP URL** yang diawali `https://` dan **Owner password**. Simpan Owner password.
 
-Key disimpan di `config.json` lokal dengan mode `0600` di Unix dan tidak dikirim ke Cloudflare. Konektor ingest BPS otomatis belum tersedia. Gunakan `open-fmcg-ingest csv` dengan data resmi BPS sementara. Detail ada di [docs/DATA.md](docs/DATA.md).
+> [!IMPORTANT]
+> Kalau **MCP URL** masih berisi `127.0.0.1` atau `localhost`, artinya aplikasi masih memakai server lokal dan belum terhubung ke Cloudflare. ChatGPT tidak bisa membuka alamat lokal. Ulangi setup sampai alamatnya berubah menjadi `https://...workers.dev/mcp`.
 
-### Marketplace dan signing release
+> [!WARNING]
+> Jangan berikan kunci Cloudflare atau file pengaturan ke siapa pun. Jangan pernah commit ke git. Kalau kunci pernah terlihat di chat atau screenshot, buat kunci baru dan hapus yang lama.
 
-- Harga SKU publik dengan JSON-LD tidak membutuhkan key. Format watchlist ada di [docs/DATA.md](docs/DATA.md).
-- Sertifikat signing Windows dan macOS bersifat opsional. Daftar secret CI ada di [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+Penjelasan lebih lengkap dan sederhana ada di halaman **Panduan** di dalam aplikasi atau di [docs/GUIDE.md](docs/GUIDE.md).
 
-## Troubleshooting singkat
+## Menghubungkan ke ChatGPT
 
-- `Port 1420 sudah dipakai`: hentikan proses Vite lama, lalu jalankan ulang dev runner.
-- `Model ONNX belum ada`: unduh dari `Pengaturan` atau jalankan `uv run open-fmcg-fetch-model` dari `sidecar`.
-- `Worker lokal gagal start`: cek `.cache/worker.log` dan pastikan port 8787 bebas.
-- Panduan lengkap ada di [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+1. Salin **MCP URL** dari halaman **Pengaturan**. Pastikan diawali `https://` dan diakhiri `/mcp`.
+2. Buka ChatGPT, lalu masuk ke **Settings** > **Connectors** atau **Apps** > **Advanced settings** > **Add custom connector**.
+3. Tempel MCP URL.
+4. Kalau diminta login, browser akan membuka halaman Open FMCG. Masukkan **Owner password** dari Pengaturan, lalu setujui.
+5. Aktifkan konektor. Coba minta ChatGPT: "Tampilkan status data Open FMCG dan daftar serinya."
+
+ChatGPT hanya bisa membaca salinan data di Cloudflare. ChatGPT tidak bisa mengubah data di komputer kamu.
+
+## Setup BPS Web API
+
+Ini opsional untuk mengambil data resmi BPS secara langsung di masa depan.
+
+1. Ambil kunci gratis di `https://webapi.bps.go.id/developer/`.
+2. Buka aplikasi di **Pengaturan** > **BPS Web API key**.
+3. Tempel kunci, lalu klik **Simpan BPS key**.
+
+Kunci disimpan di komputer kamu dan tidak dikirim ke Cloudflare. Untuk sekarang data BPS masih bisa diimpor lewat CSV.
+
+## Menambah produk ke SKU Watchlist
+
+1. Buka **Pengaturan** > **SKU Watchlist**.
+2. Isi nama produk.
+3. Tempel link halaman produk publik yang menampilkan harga.
+4. Pilih satuan dan kategori.
+5. Klik **Tambah SKU**.
+6. Klik **Ambil harga SKU** untuk mengambil harga terbaru.
+
+Sudah ada contoh awal untuk empat kategori: makanan & minuman, kecantikan, kesehatan, dan ibu & bayi. Semua contoh bisa diubah atau dihapus.
+
+## Update aplikasi
+
+1. Buka **Pengaturan** > **Update aplikasi**.
+2. Klik **Cek update**.
+3. Kalau ada versi baru, unduh installer dan pasang di atas aplikasi lama.
+4. Data dan pengaturan lama tetap aman. Saat aplikasi baru dibuka, datanya disesuaikan otomatis.
+
+## Membersihkan penyimpanan
+
+Buka **Pengaturan** > **Cache dan penyimpanan**.
+
+- **Bersihkan cache dan log**: menghapus file sementara tanpa menghapus data utama.
+- **Hapus model**: membebaskan sekitar 509 MB. Model bisa diunduh ulang nanti.
+- **Rapikan database**: merapikan file database agar lebih hemat ruang.
+
+## Kalau ada masalah
+
+- **Aplikasi tidak mau terbuka karena port 1420 dipakai**: tutup aplikasi atau proses lama, lalu buka lagi.
+- **Layar hitam di Linux Wayland**: aplikasi otomatis memakai mode X11 jika tersedia. Kalau masih hitam, jalankan dengan `GDK_BACKEND=x11`.
+- **Model forecast belum ada**: unduh dari halaman **Pengaturan**.
+- **Gagal setup Cloudflare**: pastikan ketiga izin token sudah dicentang dan akun Cloudflare sudah dipilih.
+- **ChatGPT tidak bisa membaca data**: pastikan MCP URL diawali `https://`, bukan `localhost`, lalu klik **Push snapshot** dan coba sambungkan ulang.
+
+## Dokumentasi lain
+
+- [docs/README.md](docs/README.md): daftar semua dokumentasi English
+- [docs/GUIDE.md](docs/GUIDE.md): panduan Cloudflare dan ChatGPT
+- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): panduan pengembang
+- [docs/CLOUD.md](docs/CLOUD.md): detail layanan Cloudflare
+- [docs/DATA.md](docs/DATA.md): sumber data dan format impor
+- [docs/FEATURE.md](docs/FEATURE.md): peta fitur aplikasi
+- [DESIGN.md](DESIGN.md): aturan tampilan aplikasi
+- [AGENTS.md](AGENTS.md): prinsip kontribusi

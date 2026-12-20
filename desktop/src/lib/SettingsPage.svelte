@@ -1,17 +1,33 @@
 <script lang="ts">
 import {
+	addSkuWatchlistItem,
+	checkAppUpdate,
+	cleanStorage,
 	clearBpsApiKey,
+	getSkuWatchlist,
+	getStorageUsage,
+	ingestSkuWatchlist,
 	openExternalUrl,
+	removeSkuWatchlistItem,
+	resetSkuWatchlist,
 	saveBpsApiKey,
 } from "../lib/backend";
 import { formatTimestampWib } from "../lib/format";
-import { type Locale, t } from "../lib/i18n";
+import { categoryLabel, type Locale, t } from "../lib/i18n";
 import {
 	resolveOwnerPassword,
 	serviceStateClass,
 	serviceStateKey as serviceStateKeyFor,
 } from "../lib/settings";
-import type { AppInfo, CloudSetupResult, CloudStatus } from "../lib/types";
+import type {
+	AppInfo,
+	AppUpdateInfo,
+	CloudSetupResult,
+	CloudStatus,
+	SkuWatchlistItem,
+	StorageUsage,
+} from "../lib/types";
+import Select from "./Select.svelte";
 
 let {
 	locale = "id",
@@ -29,6 +45,9 @@ let {
 	onDisconnect,
 	onPush,
 	onDownloadModel,
+	onOpenGuide = () => {},
+	onRefreshAppInfo = () => {},
+	onRefreshData = () => {},
 }: {
 	locale?: Locale;
 	appInfo: AppInfo | null;
@@ -49,6 +68,9 @@ let {
 	onDisconnect: () => void;
 	onPush: () => void;
 	onDownloadModel: () => void;
+	onOpenGuide?: () => void;
+	onRefreshAppInfo?: () => void | Promise<void>;
+	onRefreshData?: () => void | Promise<void>;
 } = $props();
 
 let apiToken = $state("");
@@ -62,9 +84,7 @@ let externalError = $state<string | null>(null);
 let bpsKey = $state("");
 let bpsBusy = $state(false);
 let bpsSavedOverride = $state<boolean | null>(null);
-let bpsSaved = $derived(
-	bpsSavedOverride ?? Boolean(appInfo?.bps_key_saved),
-);
+let bpsSaved = $derived(bpsSavedOverride ?? Boolean(appInfo?.bps_key_saved));
 let bpsNotice = $state<string | null>(null);
 let bpsError = $state<string | null>(null);
 
@@ -83,12 +103,232 @@ let syncTime = $derived(
 );
 let modelPct = $derived(
 	modelProgress && modelProgress.total > 0
-		? Math.min(100, Math.round((modelProgress.bytes / modelProgress.total) * 100))
+		? Math.min(
+				100,
+				Math.round((modelProgress.bytes / modelProgress.total) * 100),
+			)
 		: null,
 );
 let modelMb = $derived(
 	modelProgress ? Math.round(modelProgress.bytes / 1_048_576) : null,
 );
+
+let updateInfo = $state<AppUpdateInfo | null>(null);
+let updateBusy = $state(false);
+let updateError = $state<string | null>(null);
+let storageUsage = $state<StorageUsage | null>(null);
+let storageBusy = $state(false);
+let storageError = $state<string | null>(null);
+let storageNotice = $state<string | null>(null);
+let storageConfirm = $state<"cache" | "model" | null>(null);
+let skuItems = $state<SkuWatchlistItem[]>([]);
+let skuPath = $state("");
+let skuBusy = $state(false);
+let skuError = $state<string | null>(null);
+let skuNotice = $state<string | null>(null);
+let skuTitle = $state("");
+let skuUrl = $state("");
+let skuUnit = $state("IDR/pcs");
+let skuCategory = $state("makanan & minuman");
+let skuConfirmReset = $state(false);
+let loadedData = $state(false);
+
+const SKU_UNITS = [
+	"IDR/pcs",
+	"IDR/botol",
+	"IDR/pack",
+	"IDR/karton",
+	"IDR/kg",
+	"IDR/liter",
+];
+const skuUnitOptions = SKU_UNITS.map((unit) => ({ value: unit, label: unit }));
+let skuCategoryOptions = $derived(
+	["makanan & minuman", "kecantikan", "kesehatan", "ibu & bayi"].map(
+		(category) => ({
+			value: category,
+			label: categoryLabel(category, locale),
+		}),
+	),
+);
+
+function formatBytes(bytes: number): string {
+	if (bytes < 1024) return `${bytes} B`;
+	if (bytes < 1_048_576) return `${(bytes / 1024).toFixed(1)} KB`;
+	if (bytes < 1_073_741_824) return `${(bytes / 1_048_576).toFixed(1)} MB`;
+	return `${(bytes / 1_073_741_824).toFixed(2)} GB`;
+}
+
+function errorText(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+$effect(() => {
+	if (!isTauri || loadedData) return;
+	loadedData = true;
+	void refreshStorage();
+	void refreshWatchlist();
+});
+
+async function handleCheckUpdate() {
+	if (!isTauri || updateBusy) return;
+	updateBusy = true;
+	updateError = null;
+	try {
+		updateInfo = await checkAppUpdate();
+	} catch (error) {
+		updateError = errorText(error);
+	} finally {
+		updateBusy = false;
+	}
+}
+
+async function openUrl(url: string) {
+	try {
+		await openExternalUrl(url);
+	} catch (error) {
+		updateError = errorText(error);
+	}
+}
+
+function openUpdateLink(kind: "download" | "release") {
+	const info = updateInfo;
+	if (!info) return;
+	const url =
+		kind === "download"
+			? info.download_url || info.release_url
+			: info.release_url;
+	if (url) void openUrl(url);
+}
+
+async function refreshStorage() {
+	if (!isTauri) return;
+	storageError = null;
+	try {
+		storageUsage = await getStorageUsage();
+	} catch (error) {
+		storageError = errorText(error);
+	}
+}
+
+async function handleCleanStorage(targets: string[]) {
+	if (!isTauri || storageBusy) return;
+	storageBusy = true;
+	storageError = null;
+	storageNotice = null;
+	storageConfirm = null;
+	try {
+		const result = await cleanStorage(targets);
+		storageNotice = t(locale, "storage.cleaned", {
+			files: result.removed_files,
+			bytes: formatBytes(result.freed_bytes),
+		});
+		await refreshStorage();
+		if (targets.includes("model")) await onRefreshAppInfo();
+	} catch (error) {
+		storageError = errorText(error);
+	} finally {
+		storageBusy = false;
+	}
+}
+
+async function refreshWatchlist() {
+	if (!isTauri) return;
+	skuError = null;
+	try {
+		const response = await getSkuWatchlist();
+		skuItems = response.items;
+		skuPath = response.path;
+	} catch (error) {
+		skuError = errorText(error);
+	}
+}
+
+async function handleAddSku(event: SubmitEvent) {
+	event.preventDefault();
+	if (!isTauri || skuBusy) return;
+	skuBusy = true;
+	skuError = null;
+	skuNotice = null;
+	try {
+		const response = await addSkuWatchlistItem({
+			title: skuTitle,
+			url: skuUrl,
+			unit: skuUnit,
+			category: skuCategory,
+		});
+		skuItems = response.items;
+		skuPath = response.path;
+		skuTitle = "";
+		skuUrl = "";
+		skuNotice = t(locale, "sku.added");
+	} catch (error) {
+		skuError = errorText(error);
+	} finally {
+		skuBusy = false;
+	}
+}
+
+async function handleRemoveSku(seriesId: string) {
+	if (!isTauri || skuBusy) return;
+	skuBusy = true;
+	skuError = null;
+	skuNotice = null;
+	try {
+		const response = await removeSkuWatchlistItem(seriesId);
+		skuItems = response.items;
+		skuPath = response.path;
+		skuNotice = t(locale, "sku.removed");
+	} catch (error) {
+		skuError = errorText(error);
+	} finally {
+		skuBusy = false;
+	}
+}
+
+async function handleResetSku() {
+	if (!isTauri || skuBusy) return;
+	skuBusy = true;
+	skuError = null;
+	skuNotice = null;
+	skuConfirmReset = false;
+	try {
+		const response = await resetSkuWatchlist();
+		skuItems = response.items;
+		skuPath = response.path;
+		skuNotice = t(locale, "sku.resetDone");
+	} catch (error) {
+		skuError = errorText(error);
+	} finally {
+		skuBusy = false;
+	}
+}
+
+async function handleIngestSku() {
+	if (!isTauri || skuBusy) return;
+	skuBusy = true;
+	skuError = null;
+	skuNotice = null;
+	try {
+		const summary = await ingestSkuWatchlist();
+		skuNotice = t(locale, "sku.ingested", {
+			series: Number(summary.series ?? 0),
+			failed: Number(summary.failed ?? 0),
+		});
+		if (
+			summary.errors &&
+			Array.isArray(summary.errors) &&
+			summary.errors.length
+		) {
+			const first = summary.errors[0] as { error?: string };
+			skuError = first.error ? String(first.error) : null;
+		}
+		await onRefreshData();
+	} catch (error) {
+		skuError = errorText(error);
+	} finally {
+		skuBusy = false;
+	}
+}
 
 async function saveBps(event: SubmitEvent) {
 	event.preventDefault();
@@ -168,13 +408,18 @@ async function copyValue(field: string, value: string | null | undefined) {
 			<h1>{t(locale, "settings.title")}</h1>
 			<p>{t(locale, "settings.subtitle")}</p>
 		</div>
-		<div class="settings-meta mono">
-			<span>Open FMCG Desktop</span>
-			{#if appInfo?.version}
-				<span>v{appInfo.version}</span>
-			{:else}
-				<span>{t(locale, "sync.modeWeb")}</span>
-			{/if}
+		<div class="settings-head-actions">
+			<div class="settings-meta mono">
+				<span>Open FMCG Desktop</span>
+				{#if appInfo?.version}
+					<span>v{appInfo.version}</span>
+				{:else}
+					<span>{t(locale, "sync.modeWeb")}</span>
+				{/if}
+			</div>
+			<button type="button" class="btn ghost" onclick={onOpenGuide}>
+				{t(locale, "settings.guideButton")}
+			</button>
 		</div>
 	</header>
 
@@ -341,6 +586,19 @@ async function copyValue(field: string, value: string | null | undefined) {
 					{/if}
 					<p class="hint">{t(locale, "cloud.setupDescription")}</p>
 					<p class="hint">{t(locale, "cloud.tokenPageHint")}</p>
+					<div class="token-guide">
+						<h4>{t(locale, "cloud.tokenGuideTitle")}</h4>
+						<ol>
+							<li>{t(locale, "cloud.tokenGuideStep1")}</li>
+							<li>{t(locale, "cloud.tokenGuideStep2")}</li>
+							<li>{t(locale, "cloud.tokenGuideStep3")}</li>
+							<li>{t(locale, "cloud.tokenGuideStep4")}</li>
+						</ol>
+						<p class="warning">{t(locale, "cloud.tokenGuideWarning")}</p>
+						<button type="button" class="btn ghost" onclick={onOpenGuide}>
+							{t(locale, "settings.guideButton")}
+						</button>
+					</div>
 					<button
 						type="button"
 						class="micro-btn"
@@ -549,6 +807,299 @@ async function copyValue(field: string, value: string | null | undefined) {
 			</section>
 		</aside>
 	</div>
+
+	<section class="settings-panel" aria-labelledby="update-panel-title">
+		<div class="section-head compact">
+			<div>
+				<h2 id="update-panel-title">{t(locale, "update.title")}</h2>
+				<p class="hint">{t(locale, "update.subtitle")}</p>
+			</div>
+			<button
+				type="button"
+				class="btn primary"
+				disabled={!isTauri || updateBusy}
+				onclick={() => void handleCheckUpdate()}
+			>
+				{updateBusy ? t(locale, "update.checking") : t(locale, "update.check")}
+			</button>
+		</div>
+		{#if !isTauri}
+			<p class="hint">{t(locale, "update.previewHint")}</p>
+		{/if}
+		{#if updateError}
+			<p class="error" role="alert">{updateError}</p>
+		{/if}
+		{#if updateInfo}
+			<dl class="info-grid">
+				<div>
+					<dt>{t(locale, "update.current")}</dt>
+					<dd class="mono">v{updateInfo.current_version}</dd>
+				</div>
+				<div>
+					<dt>{t(locale, "update.latest")}</dt>
+					<dd class="mono">v{updateInfo.latest_version}</dd>
+				</div>
+				<div class="wide">
+					<dt>Status</dt>
+					<dd class={updateInfo.update_available ? "amber" : ""}>
+						{updateInfo.update_available
+							? t(locale, "update.available", {
+									version: updateInfo.latest_version,
+								})
+							: t(locale, "update.upToDate")}
+					</dd>
+				</div>
+			</dl>
+			{#if updateInfo.update_available}
+				<div class="panel-actions">
+					<button
+						type="button"
+						class="btn primary"
+						onclick={() => openUpdateLink("download")}
+					>
+						{updateInfo.download_url
+							? t(locale, "update.download")
+							: t(locale, "update.openRelease")}
+					</button>
+					{#if updateInfo.download_url}
+						<button
+							type="button"
+							class="btn ghost"
+							onclick={() => openUpdateLink("release")}
+						>
+							{t(locale, "update.openRelease")}
+						</button>
+					{/if}
+				</div>
+				{#if updateInfo.notes}
+					<p class="mono panel-note">{updateInfo.notes}</p>
+				{/if}
+			{/if}
+		{/if}
+	</section>
+
+	<section class="settings-panel" aria-labelledby="storage-panel-title">
+		<div class="section-head compact">
+			<div>
+				<h2 id="storage-panel-title">{t(locale, "storage.title")}</h2>
+				<p class="hint">{t(locale, "storage.subtitle")}</p>
+			</div>
+			<button
+				type="button"
+				class="btn ghost"
+				disabled={!isTauri || storageBusy}
+				onclick={() => void refreshStorage()}
+			>
+				{t(locale, "storage.refresh")}
+			</button>
+		</div>
+		{#if !isTauri}
+			<p class="hint">{t(locale, "storage.previewHint")}</p>
+		{/if}
+		{#if storageUsage}
+			<dl class="storage-grid">
+				{#each storageUsage.items as item (item.id)}
+					<div>
+						<dt>{t(locale, `storage.item.${item.id}`)}</dt>
+						<dd class="mono">{formatBytes(item.bytes)}</dd>
+					</div>
+				{/each}
+				<div class="total">
+					<dt>{t(locale, "storage.total")}</dt>
+					<dd class="mono">{formatBytes(storageUsage.total_bytes)}</dd>
+				</div>
+			</dl>
+			<p class="path-note mono">{storageUsage.paths.data_dir}</p>
+		{/if}
+		<p class="hint">{t(locale, "storage.cleanCacheHint")}</p>
+		<div class="panel-actions">
+			<button
+				type="button"
+				class="btn ghost"
+				disabled={!isTauri || storageBusy}
+				onclick={() => (storageConfirm = "cache")}
+			>
+				{t(locale, "storage.cleanCache")}
+			</button>
+			<button
+				type="button"
+				class="btn ghost danger"
+				disabled={!isTauri || storageBusy}
+				onclick={() => (storageConfirm = "model")}
+			>
+				{t(locale, "storage.removeModel")}
+			</button>
+			<button
+				type="button"
+				class="btn ghost"
+				disabled={!isTauri || storageBusy}
+				onclick={() => void handleCleanStorage(["vacuum"])}
+			>
+				{t(locale, "storage.vacuum")}
+			</button>
+		</div>
+		{#if storageConfirm === "cache"}
+			<div class="confirm-bar">
+				<p>{t(locale, "storage.cleanCacheConfirm")}</p>
+				<div class="confirm-actions">
+					<button
+						type="button"
+						class="btn ghost"
+						onclick={() => void handleCleanStorage(["logs", "snapshots", "temp", "corrupt_databases"])}
+					>
+						{t(locale, "common.confirm")}
+					</button>
+					<button type="button" class="btn ghost" onclick={() => (storageConfirm = null)}>
+						{t(locale, "common.cancel")}
+					</button>
+				</div>
+			</div>
+		{:else if storageConfirm === "model"}
+			<div class="confirm-bar">
+				<p>{t(locale, "storage.removeModelConfirm")} {t(locale, "storage.removeModelHint")}</p>
+				<div class="confirm-actions">
+					<button
+						type="button"
+						class="btn ghost danger"
+						onclick={() => void handleCleanStorage(["model", "temp"])}
+					>
+						{t(locale, "storage.removeModel")}
+					</button>
+					<button type="button" class="btn ghost" onclick={() => (storageConfirm = null)}>
+						{t(locale, "common.cancel")}
+					</button>
+				</div>
+			</div>
+		{/if}
+		{#if storageNotice}
+			<p class="notice" role="status">{storageNotice}</p>
+		{/if}
+		{#if storageError}
+			<p class="error" role="alert">{storageError}</p>
+		{/if}
+	</section>
+
+	<section class="settings-panel" aria-labelledby="sku-panel-title">
+		<div class="section-head compact">
+			<div>
+				<h2 id="sku-panel-title">{t(locale, "sku.title")}</h2>
+				<p class="hint">{t(locale, "sku.subtitle")}</p>
+			</div>
+			<div class="panel-actions">
+				<button
+					type="button"
+					class="btn primary"
+					disabled={!isTauri || skuBusy || skuItems.length === 0}
+					onclick={() => void handleIngestSku()}
+				>
+					{skuBusy ? t(locale, "sku.fetching") : t(locale, "sku.fetch")}
+				</button>
+				<button
+					type="button"
+					class="btn ghost"
+					disabled={!isTauri || skuBusy}
+					onclick={() => (skuConfirmReset = true)}
+				>
+					{t(locale, "sku.reset")}
+				</button>
+			</div>
+		</div>
+		{#if !isTauri}
+			<p class="hint">{t(locale, "sku.previewHint")}</p>
+		{/if}
+		{#if skuPath}
+			<p class="path-note mono">{t(locale, "sku.path")}: {skuPath}</p>
+		{/if}
+		<form class="sku-form" onsubmit={handleAddSku}>
+			<label>
+				<span>{t(locale, "sku.name")}</span>
+				<input
+					type="text"
+					placeholder={t(locale, "sku.namePlaceholder")}
+					bind:value={skuTitle}
+					disabled={!isTauri || skuBusy}
+				/>
+			</label>
+			<label class="wide">
+				<span>{t(locale, "sku.url")}</span>
+				<input
+					type="text"
+					placeholder={t(locale, "sku.urlPlaceholder")}
+					bind:value={skuUrl}
+					disabled={!isTauri || skuBusy}
+				/>
+			</label>
+			<label>
+				<span>{t(locale, "sku.unit")}</span>
+				<Select
+					value={skuUnit}
+					options={skuUnitOptions}
+					ariaLabel={t(locale, "sku.unit")}
+					disabled={!isTauri || skuBusy}
+					onChange={(value) => (skuUnit = value)}
+				/>
+			</label>
+			<label>
+				<span>{t(locale, "sku.category")}</span>
+				<Select
+					value={skuCategory}
+					options={skuCategoryOptions}
+					ariaLabel={t(locale, "sku.category")}
+					disabled={!isTauri || skuBusy}
+					onChange={(value) => (skuCategory = value)}
+				/>
+			</label>
+			<button
+				type="submit"
+				class="btn primary"
+				disabled={!isTauri || skuBusy || !skuTitle.trim() || !skuUrl.trim()}
+			>
+				{skuBusy ? t(locale, "sku.adding") : t(locale, "sku.add")}
+			</button>
+		</form>
+		{#if skuConfirmReset}
+			<div class="confirm-bar">
+				<p>{t(locale, "sku.resetConfirm")}</p>
+				<div class="confirm-actions">
+					<button type="button" class="btn ghost danger" onclick={() => void handleResetSku()}>
+						{t(locale, "sku.reset")}
+					</button>
+					<button type="button" class="btn ghost" onclick={() => (skuConfirmReset = false)}>
+						{t(locale, "common.cancel")}
+					</button>
+				</div>
+			</div>
+		{/if}
+		{#if skuItems.length === 0}
+			<p class="hint">{t(locale, "sku.empty")}</p>
+		{:else}
+			<div class="sku-list">
+				{#each skuItems as item (item.series_id)}
+					<div class="sku-row">
+						<div class="sku-main">
+							<strong>{item.title}</strong>
+							<span class="mono">{categoryLabel(item.category, locale)} | {item.unit}</span>
+							<span class="mono sku-url">{item.url}</span>
+						</div>
+						<button
+							type="button"
+							class="micro-btn"
+							disabled={!isTauri || skuBusy}
+							onclick={() => void handleRemoveSku(item.series_id)}
+						>
+							{t(locale, "sku.delete")}
+						</button>
+					</div>
+				{/each}
+			</div>
+		{/if}
+		{#if skuNotice}
+			<p class="notice" role="status">{skuNotice}</p>
+		{/if}
+		{#if skuError}
+			<p class="error" role="alert">{skuError}</p>
+		{/if}
+	</section>
 </div>
 
 <style>
@@ -945,4 +1496,195 @@ async function copyValue(field: string, value: string | null | undefined) {
 			flex-wrap: wrap;
 		}
 	}
+	.settings-head-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: flex-start;
+		gap: 10px;
+	}
+
+	.token-guide {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 12px;
+		border: 1px solid var(--line);
+		background: var(--surface);
+	}
+
+	.token-guide h4 {
+		margin: 0;
+		font-family: var(--display);
+		font-size: 13px;
+		font-weight: 600;
+	}
+
+	.token-guide ol {
+		margin: 0;
+		padding-left: 18px;
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		font-size: 12px;
+		line-height: 1.45;
+		color: var(--text-2);
+	}
+
+	.token-guide .warning {
+		font-size: 12px;
+		line-height: 1.45;
+		color: var(--orange);
+	}
+
+	.settings-panel {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+		padding: 20px 0 24px;
+		border-top: 1px solid var(--line);
+	}
+
+	.info-grid,
+	.storage-grid {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		border-top: 1px solid var(--line);
+		border-bottom: 1px solid var(--line);
+	}
+
+	.info-grid > div,
+	.storage-grid > div {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		padding: 10px 12px;
+		border-bottom: 1px solid var(--line-soft);
+		min-width: 0;
+	}
+
+	.info-grid > div:nth-child(odd),
+	.storage-grid > div:nth-child(odd) {
+		border-right: 1px solid var(--line-soft);
+	}
+
+	.info-grid .wide {
+		grid-column: 1 / -1;
+		border-right: 0;
+	}
+
+	.info-grid dt,
+	.storage-grid dt {
+		font-family: var(--mono);
+		font-size: 11px;
+		color: var(--muted);
+	}
+
+	.info-grid dd,
+	.storage-grid dd {
+		font-size: 12.5px;
+		color: var(--text);
+		overflow-wrap: anywhere;
+	}
+
+	.storage-grid .total dd {
+		color: var(--amber);
+	}
+
+	.amber {
+		color: var(--amber);
+	}
+
+	.panel-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+	}
+
+	.path-note {
+		font-size: 11px;
+		color: var(--muted);
+		overflow-wrap: anywhere;
+	}
+
+	.panel-note {
+		max-height: 140px;
+		overflow-y: auto;
+		padding: 10px 12px;
+		border-left: 2px solid var(--line-strong);
+		background: var(--surface);
+		font-size: 11px;
+		line-height: 1.5;
+		color: var(--text-2);
+		white-space: pre-wrap;
+	}
+
+	.sku-form {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+		gap: 10px;
+		align-items: end;
+	}
+
+	.sku-form label {
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+	}
+
+	.sku-form label > span {
+		font-family: var(--mono);
+		font-size: 11px;
+		color: var(--muted);
+	}
+
+	.sku-form .wide {
+		grid-column: 1 / -1;
+	}
+
+	.sku-list {
+		display: flex;
+		flex-direction: column;
+		border-top: 1px solid var(--line);
+	}
+
+	.sku-row {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 12px;
+		padding: 10px 0;
+		border-bottom: 1px solid var(--line-soft);
+	}
+
+	.sku-main {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		min-width: 0;
+	}
+
+	.sku-main strong {
+		font-size: 13px;
+		font-weight: 600;
+	}
+
+	.sku-main span {
+		font-size: 11px;
+		color: var(--muted);
+	}
+
+	.sku-url {
+		overflow-wrap: anywhere;
+	}
+
+	@media (max-width: 900px) {
+		.sku-form {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		.settings-head-actions {
+			width: 100%;
+		}
+	}
+
 </style>

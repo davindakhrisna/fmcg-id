@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
 	AppInfo,
+	AppUpdateInfo,
 	BootstrapResult,
 	CloudSetupResult,
 	CloudStatus,
@@ -9,6 +10,9 @@ import type {
 	ModelDownloadStatus,
 	ModelFetchResult,
 	PushResult,
+	SkuWatchlistResponse,
+	StorageCleanupResult,
+	StorageUsage,
 } from "./types";
 
 export const isTauriRuntime =
@@ -150,4 +154,47 @@ export async function fetchCloudStatus(): Promise<CloudStatus> {
 	} catch {
 		return { synced: false, offline: true };
 	}
+}
+
+export async function checkAppUpdate(): Promise<AppUpdateInfo> {
+	return invoke<AppUpdateInfo>("check_app_update");
+}
+
+export async function getStorageUsage(): Promise<StorageUsage> {
+	return invoke<StorageUsage>("get_storage_usage");
+}
+
+export async function cleanStorage(
+	targets: string[],
+): Promise<StorageCleanupResult> {
+	return invoke<StorageCleanupResult>("clean_storage", { targets });
+}
+
+export async function getSkuWatchlist(): Promise<SkuWatchlistResponse> {
+	return invoke<SkuWatchlistResponse>("get_sku_watchlist");
+}
+
+export async function addSkuWatchlistItem(input: {
+	title: string;
+	url: string;
+	unit: string;
+	category: string;
+}): Promise<SkuWatchlistResponse> {
+	return invoke<SkuWatchlistResponse>("add_sku_watchlist_item", input);
+}
+
+export async function removeSkuWatchlistItem(
+	seriesId: string,
+): Promise<SkuWatchlistResponse> {
+	return invoke<SkuWatchlistResponse>("remove_sku_watchlist_item", {
+		seriesId,
+	});
+}
+
+export async function resetSkuWatchlist(): Promise<SkuWatchlistResponse> {
+	return invoke<SkuWatchlistResponse>("reset_sku_watchlist");
+}
+
+export async function ingestSkuWatchlist(): Promise<Record<string, unknown>> {
+	return invoke<Record<string, unknown>>("ingest_sku_watchlist");
 }

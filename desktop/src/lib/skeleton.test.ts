@@ -31,6 +31,7 @@ describe("Skeleton", () => {
 		for (const [variant, label] of [
 			["demand", "Memuat analisis permintaan..."],
 			["analysis", "Memuat lintas seri..."],
+			["guide", "Memuat panduan..."],
 			["settings", "Memuat pengaturan..."],
 		] as const) {
 			const { body } = render(Skeleton, {

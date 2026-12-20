@@ -31,8 +31,15 @@ import {
 	formatValueWithUnit,
 	frequencyLabel,
 } from "../lib/format";
-import { categoryLabel, type Locale, seriesTitle, sourceLabel, t } from "../lib/i18n";
+import {
+	categoryLabel,
+	type Locale,
+	seriesTitle,
+	sourceLabel,
+	t,
+} from "../lib/i18n";
 import type { Dashboard, Frequency, Lens } from "../lib/types";
+import Select from "./Select.svelte";
 
 let {
 	dashboard,
@@ -73,9 +80,34 @@ let categories = $derived(
 		(a, b) => categoryLabel(a, locale).localeCompare(categoryLabel(b, locale)),
 	),
 );
+let delimiterOptions = $derived([
+	{ value: ",", label: t(locale, "export.delimiterComma") },
+	{ value: ";", label: t(locale, "export.delimiterSemicolon") },
+]);
+let lensOptions = $derived([
+	{ value: "all", label: t(locale, "analysis.filterAllLenses") },
+	{ value: "A", label: `A ${t(locale, "lens.A.short")}` },
+	{ value: "B", label: `B ${t(locale, "lens.B.short")}` },
+	{ value: "C", label: `C ${t(locale, "lens.C.short")}` },
+]);
+let categoryOptions = $derived([
+	{ value: "all", label: t(locale, "analysis.filterAllCategories") },
+	...categories.map((category) => ({
+		value: category,
+		label: categoryLabel(category, locale),
+	})),
+]);
+let frequencyOptions = $derived([
+	{ value: "all", label: t(locale, "analysis.filterAllFrequencies") },
+	{ value: "daily", label: frequencyLabel("daily", locale) },
+	{ value: "monthly", label: frequencyLabel("monthly", locale) },
+	{ value: "quarterly", label: frequencyLabel("quarterly", locale) },
+]);
 let marginSources = $derived.by(() => {
 	const unique = [...new Set(margins.map((row) => row.source).filter(Boolean))];
-	return unique.map((source) => sourceLabel(source as string, locale)).join(" | ");
+	return unique
+		.map((source) => sourceLabel(source as string, locale))
+		.join(" | ");
 });
 let forecastCovered = $derived(
 	analyses.filter((row) => row.forecastPoints > 0).length,
@@ -304,17 +336,12 @@ function exportMargins() {
 		<div class="export-actions">
 			<label class="delimiter-field">
 				<span>{t(locale, "export.delimiter")}</span>
-				<select
+				<Select
 					value={delimiter}
-					aria-label={t(locale, "export.delimiter")}
-					onchange={(event) =>
-						onDelimiterChange?.(
-							(event.currentTarget as HTMLSelectElement).value as CsvDelimiter,
-						)}
-				>
-					<option value=",">{t(locale, "export.delimiterComma")}</option>
-					<option value=";">{t(locale, "export.delimiterSemicolon")}</option>
-				</select>
+					options={delimiterOptions}
+					ariaLabel={t(locale, "export.delimiter")}
+					onChange={(value) => onDelimiterChange?.(value as CsvDelimiter)}
+				/>
 			</label>
 			<button
 				type="button"
@@ -446,30 +473,30 @@ function exportMargins() {
 				/>
 				<label class="filter-field">
 					<span>{t(locale, "analysis.filterLens")}</span>
-					<select bind:value={lensFilter}>
-						<option value="all">{t(locale, "analysis.filterAllLenses")}</option>
-						<option value="A">{t(locale, "lens.A.short")}</option>
-						<option value="B">{t(locale, "lens.B.short")}</option>
-						<option value="C">{t(locale, "lens.C.short")}</option>
-					</select>
+					<Select
+						value={lensFilter}
+						options={lensOptions}
+						ariaLabel={t(locale, "analysis.filterLens")}
+						onChange={(value) => (lensFilter = value as "all" | Lens)}
+					/>
 				</label>
 				<label class="filter-field">
 					<span>{t(locale, "analysis.filterCategory")}</span>
-					<select bind:value={categoryFilter}>
-						<option value="all">{t(locale, "analysis.filterAllCategories")}</option>
-						{#each categories as category (category)}
-							<option value={category}>{categoryLabel(category, locale)}</option>
-						{/each}
-					</select>
+					<Select
+						value={categoryFilter}
+						options={categoryOptions}
+						ariaLabel={t(locale, "analysis.filterCategory")}
+						onChange={(value) => (categoryFilter = value)}
+					/>
 				</label>
 				<label class="filter-field">
 					<span>{t(locale, "analysis.filterFrequency")}</span>
-					<select bind:value={frequencyFilter}>
-						<option value="all">{t(locale, "analysis.filterAllFrequencies")}</option>
-						<option value="daily">{frequencyLabel("daily", locale)}</option>
-						<option value="monthly">{frequencyLabel("monthly", locale)}</option>
-						<option value="quarterly">{frequencyLabel("quarterly", locale)}</option>
-					</select>
+					<Select
+						value={frequencyFilter}
+						options={frequencyOptions}
+						ariaLabel={t(locale, "analysis.filterFrequency")}
+						onChange={(value) => (frequencyFilter = value as "all" | Frequency)}
+					/>
 				</label>
 			</div>
 		</div>
@@ -743,9 +770,8 @@ function exportMargins() {
 		color: var(--muted);
 	}
 
-	.delimiter-field select {
-		width: auto;
-		min-width: 112px;
+	.delimiter-field :global(.select) {
+		width: 118px;
 	}
 
 	.fact-line {
@@ -941,9 +967,8 @@ function exportMargins() {
 		color: var(--muted);
 	}
 
-	.filter-field select {
-		width: auto;
-		min-width: 140px;
+	.filter-field :global(.select) {
+		width: 154px;
 	}
 
 	.table-wrap {

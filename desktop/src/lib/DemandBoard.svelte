@@ -17,8 +17,15 @@ import {
 	formatValueWithUnit,
 	frequencyLabel,
 } from "../lib/format";
-import { categoryLabel, type Locale, seriesTitle, sourceLabel, t } from "../lib/i18n";
+import {
+	categoryLabel,
+	type Locale,
+	seriesTitle,
+	sourceLabel,
+	t,
+} from "../lib/i18n";
 import type { Dashboard } from "../lib/types";
+import Select from "./Select.svelte";
 
 let {
 	dashboard,
@@ -37,6 +44,9 @@ let margins = $derived(computeTickerMargins(bundles));
 let overview = $derived(buildDemandOverview(analyses, margins));
 let skuCount = $derived(analyses.filter((row) => row.meta.lens === "C").length);
 let availableMonths = $derived(demandMonths(analyses, bundles));
+let monthOptions = $derived(
+	availableMonths.map((month) => ({ value: month, label: month })),
+);
 let periodStart = $state("");
 let periodEnd = $state("");
 
@@ -261,25 +271,21 @@ function pctOrDash(value: number | null): string {
 					<div class="period-controls">
 						<label>
 							<span>{t(locale, "demand.periodStart")}</span>
-							<select
-								bind:value={periodStart}
-								aria-label={t(locale, "demand.periodStart")}
-							>
-								{#each availableMonths as month (month)}
-									<option value={month}>{month}</option>
-								{/each}
-							</select>
+							<Select
+								value={periodStart}
+								options={monthOptions}
+								ariaLabel={t(locale, "demand.periodStart")}
+								onChange={(value) => (periodStart = value)}
+							/>
 						</label>
 						<label>
 							<span>{t(locale, "demand.periodEnd")}</span>
-							<select
-								bind:value={periodEnd}
-								aria-label={t(locale, "demand.periodEnd")}
-							>
-								{#each availableMonths as month (month)}
-									<option value={month}>{month}</option>
-								{/each}
-							</select>
+							<Select
+								value={periodEnd}
+								options={monthOptions}
+								ariaLabel={t(locale, "demand.periodEnd")}
+								onChange={(value) => (periodEnd = value)}
+							/>
 						</label>
 					</div>
 				{/if}
@@ -784,9 +790,11 @@ function pctOrDash(value: number | null): string {
 		color: var(--muted);
 	}
 
-	.period-controls select {
-		width: auto;
-		min-width: 116px;
+	.period-controls :global(.select) {
+		width: 128px;
+	}
+
+	.period-controls :global(.select-trigger) {
 		height: 32px;
 	}
 

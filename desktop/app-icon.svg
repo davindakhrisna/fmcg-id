@@ -1,5 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="open-fmcg-title open-fmcg-desc">
+  <title id="open-fmcg-title">Open FMCG</title>
+  <desc id="open-fmcg-desc">Angular amber F monogram on a black field with a thin ruled border.</desc>
   <rect width="512" height="512" fill="#000000"/>
-  <rect x="28" y="28" width="456" height="456" fill="none" stroke="#2b2b2b" stroke-width="24"/>
-  <path d="M164 112H372V172H236V232H348V292H236V400H164V112Z" fill="#ffb000"/>
+  <rect x="24" y="24" width="464" height="464" fill="none" stroke="#262626" stroke-width="8"/>
+  <path d="M142 112H394L368 168H192V222H342L356 276H192V400H142V112Z" fill="#FFB000"/>
 </svg>

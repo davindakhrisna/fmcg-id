@@ -1,0 +1,692 @@
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use ureq::Agent;
+
+use super::{
+    config_path, db_path, model_path, repo_root, run_with_timeout, sidecar_command, utc_now_iso,
+};
+
+const UPDATE_RELEASES_URL: &str =
+    "https://api.github.com/repos/davindakhrisna/open-fmcg/releases?per_page=10";
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(20);
+const SKU_INGEST_TIMEOUT: Duration = Duration::from_secs(180);
+const MAX_WATCHLIST_ITEMS: usize = 100;
+const DEFAULT_WATCHLIST: &str = include_str!("../../../data/sku-watchlist.default.json");
+const SKU_UNITS: [&str; 6] = [
+    "IDR/pcs",
+    "IDR/botol",
+    "IDR/pack",
+    "IDR/karton",
+    "IDR/kg",
+    "IDR/liter",
+];
+const SKU_CATEGORIES: [&str; 4] = ["makanan & minuman", "kecantikan", "kesehatan", "ibu & bayi"];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct SkuWatchlistItem {
+    pub series_id: String,
+    pub title: String,
+    pub unit: String,
+    pub url: String,
+    pub category: String,
+}
+
+fn parse_semver(value: &str) -> Option<(u64, u64, u64)> {
+    let cleaned = value
+        .trim()
+        .trim_start_matches("snapshot-")
+        .trim_start_matches('v');
+    let core = cleaned.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn release_version(release: &Value) -> Option<String> {
+    let tag = release.get("tag_name")?.as_str()?.trim();
+    let version = tag
+        .strip_prefix("snapshot-v")
+        .or_else(|| tag.strip_prefix('v'))
+        .unwrap_or(tag);
+    parse_semver(version)?;
+    Some(version.to_string())
+}
+
+fn asset_matches_platform(name: &str, platform: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    match platform {
+        "windows" => {
+            lower.contains("windows") && (lower.ends_with(".exe") || lower.ends_with(".msi"))
+        }
+        "macos" => {
+            lower.contains("macos")
+                && (lower.ends_with(".dmg") || lower.ends_with(".app.tar.gz"))
+        }
+        "linux" => {
+            lower.contains("linux")
+                && (lower.ends_with(".appimage") || lower.ends_with(".deb"))
+        }
+        _ => false,
+    }
+}
+
+fn current_platform() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    }
+}
+
+fn select_update(releases: &[Value], current_version: &str, platform: &str) -> Result<Value, String> {
+    let current = parse_semver(current_version)
+        .ok_or_else(|| format!("invalid app version: {current_version}"))?;
+    let mut latest: Option<(String, (u64, u64, u64), &Value)> = None;
+    for release in releases {
+        if release.get("draft").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let Some(version) = release_version(release) else {
+            continue;
+        };
+        let Some(parsed) = parse_semver(&version) else {
+            continue;
+        };
+        let replace = match &latest {
+            Some((_, best, _)) => parsed > *best,
+            None => true,
+        };
+        if replace {
+            latest = Some((version, parsed, release));
+        }
+    }
+    let Some((version, parsed, release)) = latest else {
+        return Err("no GitHub release found".to_string());
+    };
+    let mut download_url = None;
+    let mut download_name = None;
+    if let Some(assets) = release.get("assets").and_then(Value::as_array) {
+        for asset in assets {
+            let Some(name) = asset.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            if !asset_matches_platform(name, platform) {
+                continue;
+            }
+            if let Some(url) = asset.get("browser_download_url").and_then(Value::as_str) {
+                download_url = Some(url.to_string());
+                download_name = Some(name.to_string());
+                break;
+            }
+        }
+    }
+    let notes = release
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .chars()
+        .take(2500)
+        .collect::<String>();
+    Ok(json!({
+        "current_version": current_version,
+        "latest_version": version,
+        "update_available": parsed > current,
+        "tag": release.get("tag_name").and_then(Value::as_str).unwrap_or(""),
+        "release_name": release.get("name").and_then(Value::as_str).unwrap_or(""),
+        "release_url": release.get("html_url").and_then(Value::as_str).unwrap_or(""),
+        "published_at": release.get("published_at").and_then(Value::as_str).unwrap_or(""),
+        "notes": notes,
+        "download_url": download_url,
+        "download_name": download_name,
+    }))
+}
+
+#[tauri::command]
+pub(crate) fn check_app_update(app: tauri::AppHandle) -> Result<Value, String> {
+    let current = app.package_info().version.to_string();
+    let agent: Agent = ureq::builder().timeout(UPDATE_TIMEOUT).build();
+    let response = agent
+        .get(UPDATE_RELEASES_URL)
+        .set("User-Agent", "open-fmcg-update-check")
+        .set("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|error| format!("failed to check latest release: {error}"))?;
+    let releases = response
+        .into_json::<Value>()
+        .map_err(|error| format!("invalid GitHub release response: {error}"))?;
+    let Some(items) = releases.as_array() else {
+        return Err("GitHub release response is not an array".to_string());
+    };
+    select_update(items, &current, current_platform())
+}
+
+fn sku_watchlist_path() -> PathBuf {
+    config_path()
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(|parent| parent.join("sku-watchlist.json"))
+        .unwrap_or_else(|| repo_root().join(".cache").join("sku-watchlist.json"))
+}
+
+fn slugify_sku_title(title: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = slug.trim_matches('-');
+    if trimmed.is_empty() {
+        "sku".to_string()
+    } else {
+        trimmed.chars().take(48).collect::<String>()
+    }
+}
+
+fn validate_sku_item(item: &SkuWatchlistItem) -> Result<(), String> {
+    if !item.series_id.starts_with("c:sku:")
+        || item.series_id.len() > 81
+        || item
+            .series_id
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '/')
+    {
+        return Err(format!("invalid SKU series_id: {}", item.series_id));
+    }
+    let title = item.title.trim();
+    if title.is_empty() || title.len() > 160 || title.chars().any(char::is_control) {
+        return Err("SKU name is required and must be at most 160 characters".to_string());
+    }
+    let url = item.url.trim();
+    let parsed = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .ok_or_else(|| "SKU URL must start with http:// or https://".to_string())?;
+    if parsed.is_empty()
+        || url.len() > 1000
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("invalid SKU URL".to_string());
+    }
+    if !SKU_UNITS.contains(&item.unit.as_str()) {
+        return Err(format!("unsupported SKU unit: {}", item.unit));
+    }
+    if !SKU_CATEGORIES.contains(&item.category.as_str()) {
+        return Err(format!("unsupported SKU category: {}", item.category));
+    }
+    Ok(())
+}
+
+fn parse_watchlist_text(text: &str) -> Result<Vec<SkuWatchlistItem>, String> {
+    let items: Vec<SkuWatchlistItem> =
+        serde_json::from_str(text).map_err(|error| format!("invalid SKU watchlist format: {error}"))?;
+    if items.len() > MAX_WATCHLIST_ITEMS {
+        return Err(format!("SKU watchlist allows at most {MAX_WATCHLIST_ITEMS} entries"));
+    }
+    let mut seen = HashSet::new();
+    for item in &items {
+        validate_sku_item(item)?;
+        if !seen.insert(item.series_id.clone()) {
+            return Err(format!("duplicate series_id in watchlist: {}", item.series_id));
+        }
+    }
+    Ok(items)
+}
+
+fn write_sku_watchlist(path: &Path, items: &[SkuWatchlistItem]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("failed to create watchlist directory: {error}"))?;
+    }
+    let text = serde_json::to_string_pretty(items)
+        .map_err(|error| format!("failed to serialize watchlist: {error}"))?;
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, text).map_err(|error| format!("failed to write watchlist: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&temp, path).map_err(|error| format!("failed to save watchlist: {error}"))
+}
+
+fn ensure_sku_watchlist() -> Result<(PathBuf, Vec<SkuWatchlistItem>), String> {
+    let path = sku_watchlist_path();
+    if !path.is_file() {
+        let defaults = parse_watchlist_text(DEFAULT_WATCHLIST)?;
+        write_sku_watchlist(&path, &defaults)?;
+        return Ok((path, defaults));
+    }
+    let text = fs::read_to_string(&path)
+        .map_err(|error| format!("failed to read watchlist {}: {error}", path.display()))?;
+    let items = parse_watchlist_text(&text)?;
+    Ok((path, items))
+}
+
+fn watchlist_payload(path: &Path, items: &[SkuWatchlistItem]) -> Value {
+    json!({
+        "path": path.display().to_string(),
+        "items": items,
+    })
+}
+
+#[tauri::command]
+pub(crate) fn get_sku_watchlist() -> Result<Value, String> {
+    let (path, items) = ensure_sku_watchlist()?;
+    Ok(watchlist_payload(&path, &items))
+}
+
+#[tauri::command]
+pub(crate) fn add_sku_watchlist_item(
+    title: String,
+    url: String,
+    unit: String,
+    category: String,
+) -> Result<Value, String> {
+    let (path, mut items) = ensure_sku_watchlist()?;
+    if items.len() >= MAX_WATCHLIST_ITEMS {
+        return Err(format!("SKU watchlist allows at most {MAX_WATCHLIST_ITEMS} entries"));
+    }
+    let title = title.trim().to_string();
+    let url = url.trim().to_string();
+    let base = format!("c:sku:{}", slugify_sku_title(&title));
+    let mut series_id = base.clone();
+    let mut suffix = 2;
+    while items.iter().any(|item| item.series_id == series_id) {
+        series_id = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    let item = SkuWatchlistItem {
+        series_id,
+        title,
+        unit,
+        url,
+        category,
+    };
+    validate_sku_item(&item)?;
+    if items.iter().any(|existing| existing.url == item.url) {
+        return Err("product URL already exists in watchlist".to_string());
+    }
+    items.push(item.clone());
+    write_sku_watchlist(&path, &items)?;
+    Ok(json!({
+        "path": path.display().to_string(),
+        "items": items,
+        "added": item,
+    }))
+}
+
+#[tauri::command]
+pub(crate) fn remove_sku_watchlist_item(series_id: String) -> Result<Value, String> {
+    let (path, mut items) = ensure_sku_watchlist()?;
+    let before = items.len();
+    items.retain(|item| item.series_id != series_id);
+    if items.len() == before {
+        return Err("SKU not found in watchlist".to_string());
+    }
+    write_sku_watchlist(&path, &items)?;
+    Ok(watchlist_payload(&path, &items))
+}
+
+#[tauri::command]
+pub(crate) fn reset_sku_watchlist() -> Result<Value, String> {
+    let path = sku_watchlist_path();
+    let defaults = parse_watchlist_text(DEFAULT_WATCHLIST)?;
+    write_sku_watchlist(&path, &defaults)?;
+    Ok(watchlist_payload(&path, &defaults))
+}
+
+#[tauri::command]
+pub(crate) async fn ingest_sku_watchlist() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (path, _) = ensure_sku_watchlist()?;
+        let mut command = sidecar_command("ingest");
+        command
+            .arg("sku")
+            .arg("--watchlist")
+            .arg(&path)
+            .arg("--db")
+            .arg(db_path());
+        let output = run_with_timeout(command, SKU_INGEST_TIMEOUT)?;
+        if let Ok(summary) = serde_json::from_slice::<Value>(&output.stdout) {
+            if output.status.success() || summary.get("failed").and_then(Value::as_u64).is_some() {
+                return Ok(summary);
+            }
+        }
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("SKU ingest failed: {}", stderr.trim()));
+        }
+        serde_json::from_slice::<Value>(&output.stdout)
+            .map_err(|error| format!("invalid SKU ingest output: {error}"))
+    })
+    .await
+    .map_err(|error| format!("task SKU ingest failed: {error}"))?
+}
+
+fn collect_files(dir: &Path, predicate: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            files.extend(collect_files(&path, predicate));
+        } else if meta.is_file() && predicate(&path) {
+            files.push(path);
+        }
+    }
+    files
+}
+
+fn total_bytes(files: &[PathBuf]) -> u64 {
+    files
+        .iter()
+        .filter_map(|path| fs::symlink_metadata(path).ok())
+        .filter(|meta| meta.is_file())
+        .map(|meta| meta.len())
+        .sum()
+}
+
+fn cache_dir() -> PathBuf {
+    config_path()
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| repo_root().join(".cache"))
+}
+
+fn snapshot_files() -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for path in [
+        cache_dir().join("cloud-snapshot.json"),
+        repo_root().join("desktop").join("public").join("dashboard.json"),
+    ] {
+        if path.is_file() {
+            files.push(path);
+        }
+    }
+    files
+}
+
+fn log_files() -> Vec<PathBuf> {
+    collect_files(&cache_dir(), &|path| {
+        path.extension().is_some_and(|ext| ext == "log")
+    })
+}
+
+fn temp_files() -> Vec<PathBuf> {
+    collect_files(&cache_dir(), &|path| {
+        let name = path.file_name().and_then(|value| value.to_str()).unwrap_or("");
+        let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("");
+        name.ends_with(".tmp")
+            || extension == "part"
+            || extension == "download"
+            || name.contains(".partial")
+    })
+}
+
+fn corrupt_database_files() -> Vec<PathBuf> {
+    let db = db_path();
+    let Some(parent) = db.parent() else {
+        return Vec::new();
+    };
+    let Some(stem) = db.file_stem().and_then(|value| value.to_str()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{stem}.corrupt-");
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            let name = path.file_name().and_then(|value| value.to_str()).unwrap_or("");
+            path.is_file()
+                && name.starts_with(&prefix)
+                && path.extension().is_some_and(|ext| ext == "duckdb")
+        })
+        .collect()
+}
+
+fn model_files() -> Vec<PathBuf> {
+    let model = model_path();
+    if model.is_file() {
+        vec![model]
+    } else {
+        Vec::new()
+    }
+}
+
+fn item_summary(id: &str, files: Vec<PathBuf>) -> Value {
+    json!({
+        "id": id,
+        "bytes": total_bytes(&files),
+        "files": files.len(),
+    })
+}
+
+#[tauri::command]
+pub(crate) fn get_storage_usage(_app: tauri::AppHandle) -> Result<Value, String> {
+    let db = db_path();
+    let db_files: Vec<PathBuf> = if db.is_file() { vec![db.clone()] } else { Vec::new() };
+    let items = vec![
+        item_summary("database", db_files),
+        item_summary("model", model_files()),
+        item_summary("logs", log_files()),
+        item_summary("snapshots", snapshot_files()),
+        item_summary("temp", temp_files()),
+        item_summary("corrupt_databases", corrupt_database_files()),
+    ];
+    let total: u64 = items
+        .iter()
+        .filter_map(|item| item.get("bytes").and_then(Value::as_u64))
+        .sum();
+    Ok(json!({
+        "paths": {
+            "data_dir": cache_dir().display().to_string(),
+            "database": db_path().display().to_string(),
+            "model": model_path().display().to_string(),
+        },
+        "items": items,
+        "total_bytes": total,
+    }))
+}
+
+fn remove_files(files: &[PathBuf]) -> (u64, usize) {
+    let mut freed = 0;
+    let mut removed = 0;
+    for path in files {
+        let size = fs::symlink_metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        if fs::remove_file(path).is_ok() {
+            freed += size;
+            removed += 1;
+        }
+    }
+    (freed, removed)
+}
+
+#[tauri::command]
+pub(crate) fn clean_storage(targets: Vec<String>) -> Result<Value, String> {
+    if targets.is_empty() {
+        return Err("select at least one cleanup target".to_string());
+    }
+    let allowed = [
+        "logs",
+        "snapshots",
+        "temp",
+        "corrupt_databases",
+        "model",
+        "vacuum",
+    ];
+    let unique: HashSet<&str> = targets.iter().map(String::as_str).collect();
+    if let Some(invalid) = unique.iter().find(|target| !allowed.contains(target)) {
+        return Err(format!("unknown cleanup target: {invalid}"));
+    }
+    let mut freed_bytes = 0u64;
+    let mut removed_files = 0usize;
+    for target in &targets {
+        let files = match target.as_str() {
+            "logs" => log_files(),
+            "snapshots" => snapshot_files(),
+            "temp" => temp_files(),
+            "corrupt_databases" => corrupt_database_files(),
+            "model" => model_files(),
+            _ => Vec::new(),
+        };
+        if !files.is_empty() {
+            let (freed, removed) = remove_files(&files);
+            freed_bytes += freed;
+            removed_files += removed;
+        }
+    }
+    let mut vacuum_freed = 0u64;
+    if targets.iter().any(|target| target == "vacuum") {
+        let path = db_path();
+        if path.is_file() {
+            let before = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+            let conn = duckdb::Connection::open(&path)
+                .map_err(|error| format!("failed to open DuckDB for VACUUM: {error}"))?;
+            conn.execute_batch("VACUUM;")
+                .map_err(|error| format!("VACUUM failed: {error}"))?;
+            let after = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(before);
+            vacuum_freed = before.saturating_sub(after);
+            freed_bytes += vacuum_freed;
+        }
+    }
+    Ok(json!({
+        "freed_bytes": freed_bytes,
+        "removed_files": removed_files,
+        "vacuum_freed_bytes": vacuum_freed,
+        "cleaned_at": utc_now_iso(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_and_release_selection_are_numeric() {
+        assert_eq!(parse_semver("v0.0.10"), Some((0, 0, 10)));
+        assert_eq!(parse_semver("snapshot-v0.1.2"), Some((0, 1, 2)));
+        assert_eq!(parse_semver("0.2.0-beta.1"), Some((0, 2, 0)));
+        assert_eq!(parse_semver("not-a-version"), None);
+
+        let releases = vec![
+            json!({
+                "tag_name": "snapshot-v0.0.10",
+                "name": "snapshot v0.0.10",
+                "draft": false,
+                "html_url": "https://example.test/r/10",
+                "body": "notes",
+                "published_at": "2026-12-20T00:00:00Z",
+                "assets": [{"name": "open-fmcg-0.0.10-linux-x86_64.AppImage", "browser_download_url": "https://example.test/app"}]
+            }),
+            json!({
+                "tag_name": "v0.0.9",
+                "name": "snapshot v0.0.9",
+                "draft": false,
+                "html_url": "https://example.test/r/9",
+                "body": "",
+                "published_at": "2026-12-19T00:00:00Z",
+                "assets": []
+            }),
+        ];
+        let info = select_update(&releases, "0.0.9", "linux").expect("update info");
+        assert_eq!(info["latest_version"], "0.0.10");
+        assert_eq!(info["update_available"], true);
+        assert_eq!(info["download_url"], "https://example.test/app");
+        let same = select_update(&releases, "0.0.10", "linux").expect("same version");
+        assert_eq!(same["update_available"], false);
+    }
+
+    #[test]
+    fn asset_selection_matches_platform_extensions() {
+        assert!(asset_matches_platform(
+            "open-fmcg-0.0.7-windows-x86_64-setup.exe",
+            "windows"
+        ));
+        assert!(asset_matches_platform(
+            "open-fmcg-0.0.7-macos-aarch64.dmg",
+            "macos"
+        ));
+        assert!(asset_matches_platform(
+            "open-fmcg-0.0.7-linux-x86_64.AppImage",
+            "linux"
+        ));
+        assert!(!asset_matches_platform("open-fmcg-0.0.7-windows-x86_64.exe", "linux"));
+    }
+
+    #[test]
+    fn sku_slug_and_validation_enforce_watchlist_rules() {
+        assert_eq!(slugify_sku_title("Indomie Goreng 85g!"), "indomie-goreng-85g");
+        assert_eq!(slugify_sku_title("!!!"), "sku");
+        let valid = SkuWatchlistItem {
+            series_id: "c:sku:indomie-goreng-85g".to_string(),
+            title: "Indomie Goreng 85g".to_string(),
+            unit: "IDR/pcs".to_string(),
+            url: "https://example.test/product".to_string(),
+            category: "makanan & minuman".to_string(),
+        };
+        assert!(validate_sku_item(&valid).is_ok());
+        let mut bad = valid.clone();
+        bad.url = "javascript:alert(1)".to_string();
+        assert!(validate_sku_item(&bad).is_err());
+        bad = valid.clone();
+        bad.unit = "IDR/gram".to_string();
+        assert!(validate_sku_item(&bad).is_err());
+        bad = valid;
+        bad.category = "lainnya".to_string();
+        assert!(validate_sku_item(&bad).is_err());
+    }
+
+    #[test]
+    fn default_watchlist_covers_four_categories() {
+        let items = parse_watchlist_text(DEFAULT_WATCHLIST).expect("default watchlist");
+        assert_eq!(items.len(), 4);
+        let categories: HashSet<&str> = items.iter().map(|item| item.category.as_str()).collect();
+        for category in SKU_CATEGORIES {
+            assert!(categories.contains(category), "missing category {category}");
+        }
+    }
+
+    #[test]
+    fn remove_files_only_deletes_given_targets() {
+        let base = std::env::temp_dir().join(format!("open-fmcg-clean-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).expect("temp dir");
+        let target = base.join("one.log");
+        let keep = base.join("keep.json");
+        fs::write(&target, b"12345").expect("write target");
+        fs::write(&keep, b"{}").expect("write keep");
+        let (freed, removed) = remove_files(std::slice::from_ref(&target));
+        assert_eq!(freed, 5);
+        assert_eq!(removed, 1);
+        assert!(!target.exists());
+        assert!(keep.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+}

@@ -24,6 +24,7 @@ import {
 	exportFilename,
 } from "./lib/export";
 import ForecastCard from "./lib/ForecastCard.svelte";
+import HeatmapBoard from "./lib/HeatmapBoard.svelte";
 import {
 	deltaDirection,
 	formatDate,
@@ -43,6 +44,7 @@ import {
 	t as translate,
 } from "./lib/i18n";
 import SeriesList from "./lib/SeriesList.svelte";
+import Select from "./lib/Select.svelte";
 import Skeleton from "./lib/Skeleton.svelte";
 import SyncCard from "./lib/SyncCard.svelte";
 import type {
@@ -54,7 +56,7 @@ import type {
 } from "./lib/types";
 
 const LENS_ORDER: Lens[] = ["A", "B", "C"];
-type AppView = "terminal" | "demand" | "analysis" | "settings";
+type AppView = "terminal" | "demand" | "analysis" | "guide" | "settings";
 
 let locale = $state<Locale>(detectInitialLocale());
 let dashboard = $state<Dashboard | null>(null);
@@ -65,6 +67,7 @@ let appInfo = $state<AppInfo | null>(null);
 let cloud = $state<CloudStatus | null>(null);
 let cloudSetupResult = $state<CloudSetupResult | null>(null);
 let activeView = $state<AppView>("terminal");
+let heatmapOpen = $state(false);
 let activeLens = $state<Lens>("A");
 let selectedId = $state<string>(LENS_META.A.defaultSeries);
 let busy = $state<"forecast" | "push" | "model" | "cloud" | null>(null);
@@ -74,6 +77,10 @@ let seriesExportBusy = $state<"observations" | "forecast" | null>(null);
 let seriesExportNote = $state<string | null>(null);
 let seriesExportError = $state<string | null>(null);
 let csvDelimiter = $state<CsvDelimiter>(loadCsvDelimiter());
+let delimiterOptions = $derived([
+	{ value: ",", label: tr("export.delimiterComma") },
+	{ value: ";", label: tr("export.delimiterSemicolon") },
+]);
 let modelProgress = $state<{ bytes: number; total: number } | null>(null);
 
 let DemandBoardComp = $state.raw<
@@ -85,16 +92,21 @@ let AnalysisBoardComp = $state.raw<
 let SettingsPageComp = $state.raw<
 	typeof import("./lib/SettingsPage.svelte").default | null
 >(null);
+let GuidePageComp = $state.raw<
+	typeof import("./lib/GuidePage.svelte").default | null
+>(null);
 let PriceChartComp = $state.raw<
 	typeof import("./lib/PriceChart.svelte").default | null
 >(null);
 let demandError = $state<string | null>(null);
 let analysisError = $state<string | null>(null);
 let settingsError = $state<string | null>(null);
+let guideError = $state<string | null>(null);
 let priceChartError = $state<string | null>(null);
 let demandPromise: Promise<void> | null = null;
 let analysisPromise: Promise<void> | null = null;
 let settingsPromise: Promise<void> | null = null;
+let guidePromise: Promise<void> | null = null;
 let priceChartPromise: Promise<void> | null = null;
 
 function ensureDemand() {
@@ -136,6 +148,19 @@ function ensureSettings() {
 		});
 }
 
+function ensureGuide() {
+	if (GuidePageComp || guidePromise) return;
+	guideError = null;
+	guidePromise = import("./lib/GuidePage.svelte")
+		.then((module) => {
+			GuidePageComp = module.default;
+		})
+		.catch((error) => {
+			guidePromise = null;
+			guideError = messageOf(error);
+		});
+}
+
 function ensurePriceChart() {
 	if (PriceChartComp || priceChartPromise) return;
 	priceChartError = null;
@@ -152,6 +177,7 @@ function ensurePriceChart() {
 function loadView(view: AppView) {
 	if (view === "demand") ensureDemand();
 	else if (view === "analysis") ensureAnalysis();
+	else if (view === "guide") ensureGuide();
 	else if (view === "settings") ensureSettings();
 }
 
@@ -186,6 +212,7 @@ function toggleLocale() {
 
 function setView(view: AppView) {
 	activeView = view;
+	heatmapOpen = false;
 	notice = null;
 	actionError = null;
 	seriesExportNote = null;
@@ -256,6 +283,7 @@ async function focusTerminalHeading() {
 function selectLens(lens: Lens) {
 	const fromOtherView = activeView !== "terminal";
 	activeView = "terminal";
+	heatmapOpen = false;
 	activeLens = lens;
 	seriesExportNote = null;
 	seriesExportError = null;
@@ -285,6 +313,7 @@ function openSeriesFromAnalysis(id: string) {
 	const meta = dashboard?.series.find((item) => item.id === id);
 	if (!meta) return;
 	activeView = "terminal";
+	heatmapOpen = false;
 	activeLens = meta.lens;
 	selectedId = id;
 	notice = null;
@@ -342,7 +371,7 @@ async function bootstrap() {
 			} catch {
 				appInfo = null;
 			}
-			if (appInfo && !appInfo.db_present) {
+			if (appInfo && (!appInfo.db_present || appInfo.needs_migration)) {
 				preparing = true;
 				await bootstrapLocalData();
 				preparing = false;
@@ -378,6 +407,14 @@ onMount(() => {
 
 function formatCount(value: number): string {
 	return value.toLocaleString(locale === "en" ? "en-US" : "id-ID");
+}
+
+async function refreshAppInfo() {
+	appInfo = await loadAppInfo();
+}
+
+async function refreshDashboard() {
+	dashboard = await loadDashboard();
 }
 
 async function handleRunForecast() {
@@ -538,15 +575,15 @@ async function handleDisconnectCloud() {
 			<svg class="brand-mark" viewBox="0 0 512 512" aria-hidden="true">
 				<rect width="512" height="512" fill="#000000" />
 				<rect
-					x="28"
-					y="28"
-					width="456"
-					height="456"
+					x="24"
+					y="24"
+					width="464"
+					height="464"
 					fill="none"
 					stroke="#262626"
-					stroke-width="24"
+					stroke-width="8"
 				/>
-				<path d="M164 112H372V172H236V232H348V292H236V400H164V112Z" fill="#ffb000" />
+				<path d="M142 112H394L368 168H192V222H342L356 276H192V400H142V112Z" fill="#ffb000" />
 			</svg>
 			<div class="brand-text">
 				<span class="brand-name">Open FMCG</span>
@@ -578,6 +615,14 @@ async function handleDisconnectCloud() {
 				onclick={() => setView("analysis")}
 			>
 				{tr("nav.analysis")}
+			</button>
+			<button
+				type="button"
+				class={["view-tab", { active: activeView === "guide" }]}
+				aria-current={activeView === "guide" ? "page" : undefined}
+				onclick={() => setView("guide")}
+			>
+				{tr("nav.guide")}
 			</button>
 			<button
 				type="button"
@@ -623,6 +668,7 @@ async function handleDisconnectCloud() {
 			{
 				analysis: activeView === "analysis",
 				demand: activeView === "demand",
+				guide: activeView === "guide",
 				settings: activeView === "settings",
 			},
 		]}
@@ -645,6 +691,9 @@ async function handleDisconnectCloud() {
 					onDisconnect={handleDisconnectCloud}
 					onPush={handlePush}
 					onDownloadModel={handleDownloadModel}
+					onOpenGuide={() => setView("guide")}
+					onRefreshAppInfo={refreshAppInfo}
+					onRefreshData={refreshDashboard}
 				/>
 			{:else if settingsError}
 				<div class="center-state error-state">
@@ -678,6 +727,32 @@ async function handleDisconnectCloud() {
 					{tr("common.retry")}
 				</button>
 			</div>
+		{:else if activeView === "guide"}
+			{#if GuidePageComp}
+				<GuidePageComp
+					{locale}
+					onOpenSettings={() => setView("settings")}
+					onOpenDashboard={() => setView("terminal")}
+				/>
+			{:else if guideError}
+				<div class="center-state error-state">
+					<p class="state-title">{tr("error.viewTitle")}</p>
+					<p class="state-detail">{guideError}</p>
+					<button
+						type="button"
+						class="btn primary"
+						onclick={() => {
+							guideError = null;
+							guidePromise = null;
+							ensureGuide();
+						}}
+					>
+						{tr("common.retry")}
+					</button>
+				</div>
+			{:else}
+				<Skeleton variant="guide" {locale} />
+			{/if}
 		{:else if activeView === "demand" && dashboard}
 			<div class="analysis-stage">
 				{#if DemandBoardComp}
@@ -742,11 +817,23 @@ async function handleDisconnectCloud() {
 		{:else if dashboard}
 			<aside class="rail" aria-label={tr("nav.seriesList")}>
 				<nav class="lens-nav" aria-label={tr("nav.lens")}>
+					<button
+						type="button"
+						class={["lens-tab", "heatmap-tab", { active: heatmapOpen }]}
+						aria-pressed={heatmapOpen}
+						onclick={() => (heatmapOpen = true)}
+					>
+						<span class="lens-code mono">HM</span>
+						<span class="lens-name">{tr("heatmap.title")}</span>
+						<span class="lens-count mono">
+							{tr("common.series", { count: dashboard.series.length })}
+						</span>
+					</button>
 					{#each lensTabs as tab (tab.code)}
 						<button
 							type="button"
-							class={["lens-tab", { active: activeLens === tab.code }]}
-							aria-pressed={activeLens === tab.code}
+							class={["lens-tab", { active: !heatmapOpen && activeLens === tab.code }]}
+							aria-pressed={!heatmapOpen && activeLens === tab.code}
 							onclick={() => selectLens(tab.code)}
 						>
 							<span class="lens-code mono">{tab.code}</span>
@@ -768,7 +855,14 @@ async function handleDisconnectCloud() {
 			</aside>
 
 			<section class="stage">
-				{#if lensSeries.length === 0}
+				{#if heatmapOpen}
+					<HeatmapBoard
+						{dashboard}
+						{bundles}
+						{locale}
+						onSelectSeries={openSeriesFromAnalysis}
+					/>
+				{:else if lensSeries.length === 0}
 					<div class="center-state">
 						<p>{tr("chart.noSeries")}</p>
 					</div>
@@ -840,20 +934,15 @@ async function handleDisconnectCloud() {
 											? tr("export.working")
 											: tr("export.seriesForecast")}
 									</button>
-									<select
-										class="delimiter-mini mono"
+									<Select
 										value={csvDelimiter}
-										aria-label={tr("export.delimiter")}
-										title={tr("export.delimiter")}
-										onchange={(event) =>
-											setCsvDelimiter(
-												(event.currentTarget as HTMLSelectElement)
-													.value as CsvDelimiter,
-											)}
-									>
-										<option value=",">,</option>
-										<option value=";">;</option>
-									</select>
+										options={delimiterOptions}
+										ariaLabel={tr("export.delimiter")}
+										compact
+										width="52px"
+										onChange={(value) =>
+											setCsvDelimiter(value as CsvDelimiter)}
+									/>
 								</div>
 								{#if seriesExportNote}
 									<p class="export-note" role="status">{seriesExportNote}</p>
@@ -1145,6 +1234,7 @@ async function handleDisconnectCloud() {
 
 	.workspace.analysis,
 	.workspace.demand,
+	.workspace.guide,
 	.workspace.settings {
 		display: block;
 		overflow-y: auto;
@@ -1191,6 +1281,10 @@ async function handleDisconnectCloud() {
 
 	.lens-tab + .lens-tab {
 		border-top-color: var(--line-soft);
+	}
+
+	.heatmap-tab {
+		border-bottom: 1px solid var(--line);
 	}
 
 	.lens-tab:hover {
@@ -1576,7 +1670,8 @@ async function handleDisconnectCloud() {
 		}
 
 		.view-tab {
-			margin-right: 16px;
+			margin-right: 12px;
+			font-size: 12px;
 		}
 	}
 </style>

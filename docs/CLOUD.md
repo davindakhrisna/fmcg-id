@@ -46,6 +46,8 @@ Requests require `Authorization: Bearer <SYNC_TOKEN>`. Re-committing an upload i
 
 ## Setup from the desktop app
 
+For the full step-by-step walkthrough including ChatGPT connector setup, see [GUIDE.md](GUIDE.md).
+
 Open **Settings** and use the **Serverless service** panel.
 
 Required:

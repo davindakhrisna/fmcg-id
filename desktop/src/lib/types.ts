@@ -57,6 +57,7 @@ export interface AppInfo {
 	version: string;
 	db_path: string;
 	db_present: boolean;
+	needs_migration?: boolean;
 	sync_url: string;
 	cloud_configured: boolean;
 	mcp_url: string;
@@ -72,6 +73,56 @@ export interface AppInfo {
 	model_present: boolean;
 	desktop_id: string;
 	sidecar_bundled: boolean;
+}
+
+export interface AppUpdateInfo {
+	current_version: string;
+	latest_version: string;
+	update_available: boolean;
+	tag: string;
+	release_name: string;
+	release_url: string;
+	published_at: string;
+	notes: string;
+	download_url?: string | null;
+	download_name?: string | null;
+}
+
+export interface StorageUsageItem {
+	id: string;
+	bytes: number;
+	files: number;
+}
+
+export interface StorageUsage {
+	paths: {
+		data_dir: string;
+		database: string;
+		model: string;
+	};
+	items: StorageUsageItem[];
+	total_bytes: number;
+}
+
+export interface StorageCleanupResult {
+	freed_bytes: number;
+	removed_files: number;
+	vacuum_freed_bytes: number;
+	cleaned_at: string;
+}
+
+export interface SkuWatchlistItem {
+	series_id: string;
+	title: string;
+	unit: string;
+	url: string;
+	category: string;
+}
+
+export interface SkuWatchlistResponse {
+	path: string;
+	items: SkuWatchlistItem[];
+	added?: SkuWatchlistItem;
 }
 
 export interface CloudSetupResult {

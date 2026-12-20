@@ -67,6 +67,14 @@ describe("SettingsPage", () => {
 		expect(body).not.toContain("Deploy Worker ke Cloudflare");
 	});
 
+	it("renders guide, update, storage, and SKU panels", () => {
+		const { body } = renderSettings(appInfo());
+		expect(body).toContain("Update aplikasi");
+		expect(body).toContain("Cache dan penyimpanan");
+		expect(body).toContain("SKU Watchlist");
+		expect(body).toContain("Buka panduan lengkap");
+	});
+
 	it("renders the BPS API key form in Settings", () => {
 		const { body } = renderSettings(appInfo({ bps_key_saved: true }));
 		expect(body).toContain("BPS Web API key");
