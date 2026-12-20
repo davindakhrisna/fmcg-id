@@ -36,7 +36,7 @@ app.use("/api/status", async (c, next) => {
 
 app.get("/", (c) =>
 	c.json({
-		name: "fmcg-id",
+		name: "open-fmcg",
 		status: "ok",
 		version: "0.2.0",
 		mcp_endpoint: "/mcp",

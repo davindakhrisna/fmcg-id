@@ -3,12 +3,12 @@ from pathlib import Path
 
 import duckdb
 import pytest
-from fmcg_forecast.seed import run_seed
-from fmcg_forecast.snapshot import build_cloud_snapshot, build_dashboard
+from open_fmcg_forecast.seed import run_seed
+from open_fmcg_forecast.snapshot import build_cloud_snapshot, build_dashboard
 
 
 def test_seed_covers_three_lenses_and_separates_frequencies(tmp_path: Path) -> None:
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     summary = run_seed(db_path, as_of=date(2026, 12, 19))
     assert summary["series"] == 32
     assert summary["observations"] > 50_000
@@ -92,7 +92,7 @@ def test_seed_covers_three_lenses_and_separates_frequencies(tmp_path: Path) -> N
 
 
 def test_seed_refuses_overwrite_without_force(tmp_path: Path) -> None:
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     run_seed(db_path, as_of=date(2026, 12, 19))
     with pytest.raises(RuntimeError, match="sudah berisi data"):
         run_seed(db_path, as_of=date(2026, 12, 20))
@@ -109,7 +109,7 @@ def test_seed_refuses_overwrite_without_force(tmp_path: Path) -> None:
 def test_seed_transaction_rolls_back_on_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     run_seed(db_path, as_of=date(2026, 12, 19))
     conn = duckdb.connect(str(db_path), read_only=True)
     try:
@@ -117,7 +117,7 @@ def test_seed_transaction_rolls_back_on_failure(
     finally:
         conn.close()
 
-    import fmcg_forecast.seed as seed_module
+    import open_fmcg_forecast.seed as seed_module
 
     original_insert = seed_module._insert_frame
 
@@ -144,16 +144,16 @@ def test_seed_transaction_rolls_back_on_failure(
 
 def test_seed_rejects_dates_before_history_window(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="2016-01-01"):
-        run_seed(tmp_path / "fmcg.duckdb", as_of=date(2015, 12, 31))
+        run_seed(tmp_path / "open-fmcg.duckdb", as_of=date(2015, 12, 31))
 
 
 def test_seed_rejects_future_dates(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="masa depan"):
-        run_seed(tmp_path / "fmcg.duckdb", as_of=date(2099, 1, 1))
+        run_seed(tmp_path / "open-fmcg.duckdb", as_of=date(2099, 1, 1))
 
 
 def test_snapshot_rejects_non_finite_values(tmp_path: Path) -> None:
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     run_seed(db_path, as_of=date(2026, 12, 19))
     conn = duckdb.connect(str(db_path))
     conn.execute(
@@ -173,7 +173,7 @@ def test_snapshot_requires_existing_database(tmp_path: Path) -> None:
 def test_cloud_snapshot_preflight_rejects_bad_metadata_and_limits(
     tmp_path: Path,
 ) -> None:
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     run_seed(db_path, as_of=date(2026, 12, 19))
     conn = duckdb.connect(str(db_path))
     conn.execute("UPDATE series SET unit = ? WHERE id = 'a:pangan:beras-medium'", ["x" * 81])

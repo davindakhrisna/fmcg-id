@@ -5,6 +5,7 @@ import {
 	summarizeSeries,
 } from "../lib/data";
 import { formatPctChange, frequencyLabel } from "../lib/format";
+import { categoryLabel, type Locale, seriesTitle, t } from "../lib/i18n";
 import type { SeriesMeta } from "../lib/types";
 
 let {
@@ -13,12 +14,14 @@ let {
 	selectedId,
 	accent,
 	onSelect,
+	locale = "id",
 }: {
 	series: SeriesMeta[];
 	bundles: Map<string, SeriesBundle>;
 	selectedId: string;
 	accent: string;
 	onSelect: (id: string) => void;
+	locale?: Locale;
 } = $props();
 
 let groups = $derived.by(() => {
@@ -33,19 +36,19 @@ let groups = $derived.by(() => {
 	>();
 	for (const meta of series) {
 		const bundle = bundles.get(meta.id);
-		const summary = bundle ? summarizeSeries(bundle) : null;
+		const summary = bundle ? summarizeSeries(bundle, locale) : null;
 		const limit =
 			meta.frequency === "daily" ? 70 : meta.frequency === "monthly" ? 24 : 12;
 		const spark = bundle
-			? sparklinePoints(bundle.observations, 54, 18, limit)
+			? sparklinePoints(bundle.observations, 48, 16, limit)
 			: "";
 		const row = {
 			meta,
 			spark,
 			delta: summary?.changePct ?? null,
-			freq: frequencyLabel(meta.frequency),
+			freq: frequencyLabel(meta.frequency, locale),
 		};
-		const key = meta.category || "lainnya";
+		const key = meta.category || t(locale, "series.others");
 		const list = map.get(key) ?? [];
 		list.push(row);
 		map.set(key, list);
@@ -54,15 +57,10 @@ let groups = $derived.by(() => {
 });
 </script>
 
-<div class="series-panel" style:--accent={accent}>
-	<div class="panel-head">
-		<h2>Seri dalam lensa</h2>
-		<span class="count mono">{series.length} seri</span>
-	</div>
-
+<div class="series-panel">
 	{#each groups as [category, rows]}
 		<section class="group">
-			<h3>{category}</h3>
+			<h3>{categoryLabel(category, locale)}</h3>
 			<ul>
 				{#each rows as row (row.meta.id)}
 					<li>
@@ -73,18 +71,18 @@ let groups = $derived.by(() => {
 							onclick={() => onSelect(row.meta.id)}
 						>
 							<span class="row-main">
-								<span class="title">{row.meta.title}</span>
-								<span class="meta">{row.freq} · {row.meta.unit}</span>
+								<span class="title">{seriesTitle(row.meta.title, locale)}</span>
+								<span class="meta">{row.freq} | {row.meta.unit}</span>
 							</span>
 							<span class="row-side">
-								<svg viewBox="0 0 54 18" width="54" height="18" aria-hidden="true">
+								<svg viewBox="0 0 48 16" width="48" height="16" aria-hidden="true">
 									<polyline
 										points={row.spark}
 										fill="none"
-										stroke={row.meta.id === selectedId ? accent : "#6c8274"}
+										stroke={row.meta.id === selectedId ? accent : "#8a8a8a"}
 										stroke-width="1.5"
-										stroke-linecap="round"
-										stroke-linejoin="round"
+										stroke-linecap="square"
+										stroke-linejoin="miter"
 									/>
 								</svg>
 								<span
@@ -96,7 +94,7 @@ let groups = $derived.by(() => {
 										},
 									]}
 								>
-									{row.delta === null ? "—" : formatPctChange(row.delta)}
+									{row.delta === null ? "-" : formatPctChange(row.delta, locale)}
 								</span>
 							</span>
 						</button>
@@ -111,105 +109,91 @@ let groups = $derived.by(() => {
 	.series-panel {
 		display: flex;
 		flex-direction: column;
-		gap: 16px;
-	}
-
-	.panel-head {
-		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
-		padding: 2px 8px 0;
-	}
-
-	.panel-head h2 {
-		font-family: var(--display);
-		font-size: 17px;
-		font-weight: 600;
-		letter-spacing: -0.015em;
-		color: var(--paper);
-	}
-
-	.count {
-		font-size: 10px;
-		color: var(--muted-2);
+		padding-bottom: 8px;
 	}
 
 	.group {
 		display: flex;
 		flex-direction: column;
-		gap: 5px;
+		padding-top: 6px;
 	}
 
 	.group h3 {
-		padding: 0 8px;
+		padding: 8px 16px 4px;
+		font-family: var(--mono);
 		font-size: 11px;
-		font-weight: 500;
+		font-weight: 400;
 		color: var(--muted);
-		letter-spacing: 0.005em;
 	}
 
 	ul {
 		list-style: none;
 		margin: 0;
 		padding: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
+	}
+
+	li {
+		margin: 0;
+		padding: 0;
 	}
 
 	button {
 		width: 100%;
-		display: flex;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
 		align-items: center;
-		justify-content: space-between;
 		gap: 10px;
-		padding: 8px 9px 8px 10px;
-		border: 1px solid transparent;
-		border-radius: 10px;
+		min-height: 52px;
+		padding: 7px 14px 7px 14px;
+		border: 0;
+		border-left: 2px solid transparent;
+		border-radius: 0;
 		background: transparent;
+		color: var(--text);
 		text-align: left;
 		transition:
-			background-color 140ms ease,
-			border-color 140ms ease;
+			background-color 120ms ease,
+			border-color 120ms ease;
 	}
 
 	button:hover {
-		background: rgba(241, 236, 221, 0.04);
+		background: var(--hover);
 	}
 
 	button.active {
-		background: color-mix(in srgb, var(--accent) 9%, transparent);
-		border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+		border-left-color: var(--amber);
+		background: var(--amber-tint);
 	}
 
 	button:focus-visible {
-		outline: 2px solid var(--accent);
-		outline-offset: 1px;
+		outline-offset: -2px;
 	}
 
 	.row-main {
-		min-width: 0;
 		display: flex;
 		flex-direction: column;
 		gap: 1px;
+		min-width: 0;
 	}
 
 	.title {
+		font-family: var(--sans);
 		font-size: 13px;
 		font-weight: 500;
-		color: var(--paper);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
+		line-height: 1.3;
+		color: var(--text-2);
+		overflow-wrap: anywhere;
 	}
 
 	button.active .title {
-		color: color-mix(in srgb, var(--accent) 78%, var(--paper));
+		color: var(--amber);
 	}
 
 	.meta {
-		font-size: 10.5px;
-		color: var(--muted-2);
+		font-family: var(--mono);
+		font-size: 11px;
+		line-height: 1.35;
+		color: var(--muted);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -223,7 +207,18 @@ let groups = $derived.by(() => {
 		gap: 2px;
 	}
 
+	.row-side svg {
+		display: block;
+	}
+
 	.row-side .delta {
-		font-size: 10px;
+		font-size: 11px;
+	}
+
+	@media (max-width: 900px) {
+		.series-panel {
+			max-height: 264px;
+			overflow-y: auto;
+		}
 	}
 </style>

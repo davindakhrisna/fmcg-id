@@ -224,7 +224,7 @@ async function main() {
 			"d1",
 			"migrations",
 			"apply",
-			"fmcg-id",
+			"open-fmcg",
 			"--local",
 			"--persist-to",
 			stateDir,
@@ -267,7 +267,7 @@ async function main() {
 
 		const rootResponse = await fetch(`${base}/`);
 		assert.equal(rootResponse.status, 200);
-		assert.equal((await rootResponse.json()).name, "fmcg-id");
+		assert.equal((await rootResponse.json()).name, "open-fmcg");
 
 		const asMetadata = await (
 			await fetch(`${base}/.well-known/oauth-authorization-server`)
@@ -827,7 +827,7 @@ async function main() {
 			{ headers: { "MCP-Protocol-Version": "2025-06-18" } },
 		);
 		assert.equal(init.status, 200);
-		assert.equal(init.body.result.serverInfo.name, "fmcg-id");
+		assert.equal(init.body.result.serverInfo.name, "open-fmcg");
 		assert.equal(init.body.result.protocolVersion, "2025-06-18");
 		assert.equal(init.headers.get("mcp-protocol-version"), "2025-06-18");
 

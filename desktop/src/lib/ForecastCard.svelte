@@ -1,27 +1,27 @@
 <script lang="ts">
+import { type SeriesBundle, summarizeHorizonEvents } from "../lib/data";
 import {
-	type SeriesBundle,
-	summarizeHorizonEvents,
-} from "../lib/data";
-import {
+	deltaDirection,
 	formatDate,
 	formatPctChange,
 	formatPercent,
 	formatTimestampWib,
+	formatUnitLabel,
 	formatValue,
 	frequencyHorizonLabel,
 	frequencyLabel,
 } from "../lib/format";
+import { type Locale, t } from "../lib/i18n";
 import type { CalendarEvent } from "../lib/types";
 
 let {
 	bundle,
 	events,
-	accent,
+	locale = "id",
 }: {
 	bundle: SeriesBundle;
 	events: CalendarEvent[];
-	accent: string;
+	locale?: Locale;
 } = $props();
 
 let forecast = $derived(bundle.forecast);
@@ -61,6 +61,7 @@ let horizonEvents = $derived(
 				firstForecast.ts,
 				lastForecast.ts,
 				bundle.meta.frequency,
+				locale,
 			)
 		: [],
 );
@@ -70,20 +71,20 @@ let modelFile = $derived(
 );
 </script>
 
-<section class="panel-card forecast-card" style:--accent={accent}>
+<section class="sheet-section forecast-card">
 	<div class="panel-title-row">
 		<div>
-			<h2 class="panel-title">Proyeksi TimesFM 3.0</h2>
+			<h2 class="panel-title">{t(locale, "forecast.title")}</h2>
 			{#if firstForecast}
 				<p class="sub">
 					<span class="model mono" title={firstForecast.model}>{modelFile}</span>
-					<span>· dibuat {formatTimestampWib(firstForecast.generated_at)}</span>
+					<span>| {t(locale, "forecast.created")} {formatTimestampWib(firstForecast.generated_at, locale)}</span>
 				</p>
 			{/if}
 		</div>
 		{#if firstForecast && lastForecast}
-			<span class="horizon-chip mono">
-				{frequencyHorizonLabel(bundle.meta.frequency, forecast.length)}
+			<span class="horizon mono">
+				{frequencyHorizonLabel(bundle.meta.frequency, forecast.length, locale)} | {formatUnitLabel(bundle.meta.unit, locale)}
 			</span>
 		{/if}
 	</div>
@@ -92,25 +93,17 @@ let modelFile = $derived(
 		<div class="forecast-body">
 			<div class="median-block">
 				<p class="median-label">
-					Median akhir · {formatDate(lastForecast.ts, "full")}
+					{t(locale, "forecast.finalMedian")} | {formatDate(lastForecast.ts, "full", locale)}
 				</p>
-				<p class="median-value">{formatValue(lastForecast.q50, bundle.meta.unit)}</p>
+				<p class="median-value">{formatValue(lastForecast.q50, bundle.meta.unit, locale)}</p>
 				<div class="median-meta">
-					<span
-						class={[
-							"delta",
-							{
-								up: (medianChange ?? 0) > 0,
-								down: (medianChange ?? 0) < 0,
-							},
-						]}
-					>
-						{medianChange === null ? "—" : formatPctChange(medianChange)}
+					<span class={["delta", deltaDirection(medianChange)]}>
+						{medianChange === null ? "-" : formatPctChange(medianChange, locale)}
 					</span>
-					<span>vs observasi terakhir</span>
+					<span>{t(locale, "forecast.vsLast")}</span>
 					{#if bandWidthPct !== null}
-						<span class="sep">·</span>
-						<span>lebar q10–q90 {formatPercent(bandWidthPct)}</span>
+						<span class="sep">|</span>
+						<span>{t(locale, "forecast.bandWidth", { pct: formatPercent(bandWidthPct, locale) })}</span>
 					{/if}
 				</div>
 			</div>
@@ -118,11 +111,15 @@ let modelFile = $derived(
 			<div
 				class="ladder"
 				role="img"
-				aria-label={`Sebaran kuantil akhir: q10 ${formatValue(lastForecast.q10, bundle.meta.unit)}, q50 ${formatValue(lastForecast.q50, bundle.meta.unit)}, q90 ${formatValue(lastForecast.q90, bundle.meta.unit)}`}
+				aria-label={t(locale, "forecast.ladderAria", {
+					q10: formatValue(lastForecast.q10, bundle.meta.unit, locale),
+					q50: formatValue(lastForecast.q50, bundle.meta.unit, locale),
+					q90: formatValue(lastForecast.q90, bundle.meta.unit, locale),
+				})}
 			>
 				<div class="ladder-head">
-					<span>Sebaran kuantil akhir</span>
-					<span class="mono">q10 — q90</span>
+					<span>{t(locale, "forecast.ladderTitle")} ({formatUnitLabel(bundle.meta.unit, locale)})</span>
+					<span class="mono">q10 - q90</span>
 				</div>
 				<div class="ladder-track">
 					<div class="band-outer"></div>
@@ -131,22 +128,20 @@ let modelFile = $derived(
 						style:left="{ladder.p30}%"
 						style:right="{100 - ladder.p70}%"
 					></div>
-					<div class="median-line" style:left="{ladder.p50}%">
-						<span class="median-dot"></span>
-					</div>
+					<div class="median-line" style:left="{ladder.p50}%"></div>
 				</div>
 				<div class="ladder-labels mono">
 					<span>
 						<small>q10</small>
-						{formatValue(lastForecast.q10, bundle.meta.unit)}
+						{formatValue(lastForecast.q10, bundle.meta.unit, locale)}
 					</span>
 					<span class="mid">
 						<small>q50</small>
-						{formatValue(lastForecast.q50, bundle.meta.unit)}
+						{formatValue(lastForecast.q50, bundle.meta.unit, locale)}
 					</span>
 					<span class="right">
 						<small>q90</small>
-						{formatValue(lastForecast.q90, bundle.meta.unit)}
+						{formatValue(lastForecast.q90, bundle.meta.unit, locale)}
 					</span>
 				</div>
 			</div>
@@ -154,36 +149,31 @@ let modelFile = $derived(
 
 		<footer class="forecast-footer">
 			<div class="calendar-line">
-				<span class="calendar-label">Kalender di horizon</span>
+				<span class="calendar-label">{t(locale, "forecast.calendarLabel")}</span>
 				{#if horizonEvents.length > 0}
 					<span class="calendar-events"
-						>{horizonEvents.join(" · ")}</span
+						>{horizonEvents.join(" | ")}</span
 					>
 				{:else}
-					<span class="calendar-events muted">tidak ada event besar</span>
+					<span class="calendar-events muted">{t(locale, "forecast.noEvents")}</span>
 				{/if}
 			</div>
-			<p class="caveat">
-				Export ONNX TimesFM saat ini hanya menerima deret target (tanpa input
-				covariates), jadi kalender dipakai untuk anotasi grafik — belum
-				menggeser angka proyeksi.
-			</p>
+			<p class="caveat">{t(locale, "forecast.caveat")}</p>
 		</footer>
 	{:else if bundle.observations.length < 128}
 		<div class="empty">
-			<p>Belum bisa diproyeksikan: butuh minimal 128 observasi.</p>
+			<p>{t(locale, "forecast.tooShort")}</p>
 			<p class="empty-hint">
-				Seri ini baru {bundle.observations.length} observasi
-				({frequencyLabel(bundle.meta.frequency)}). TimesFM ONNX memakai konteks
-				tetap 128 langkah, jadi riwayat pendek tidak dipaksa dengan padding.
+				{t(locale, "forecast.tooShortHint", {
+					count: bundle.observations.length,
+					frequency: frequencyLabel(bundle.meta.frequency, locale),
+				})}
 			</p>
 		</div>
 	{:else}
 		<div class="empty">
-			<p>Belum ada proyeksi untuk seri ini.</p>
-			<p class="empty-hint">
-				Jalankan forecast lokal dari panel Snapshot &amp; sinkronisasi.
-			</p>
+			<p>{t(locale, "forecast.empty")}</p>
+			<p class="empty-hint">{t(locale, "forecast.emptyHint")}</p>
 		</div>
 	{/if}
 </section>
@@ -192,70 +182,88 @@ let modelFile = $derived(
 	.forecast-card {
 		display: flex;
 		flex-direction: column;
-		gap: 12px;
-		animation: rise-in 420ms ease both;
+		gap: 16px;
+		min-width: 0;
+		padding: 20px 24px;
+	}
+
+	.panel-title-row {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 16px;
 	}
 
 	.sub {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 4px 6px;
-		margin-top: 3px;
+		gap: 6px;
+		margin-top: 6px;
+		font-family: var(--mono);
 		font-size: 11px;
+		line-height: 1.4;
 		color: var(--muted);
 	}
 
 	.model {
-		max-width: 240px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		color: var(--paper-dim);
+		overflow-wrap: anywhere;
 	}
 
-	.horizon-chip {
+	.horizon {
 		flex: none;
-		padding: 4px 8px;
-		border-radius: 7px;
-		border: 1px solid var(--line);
-		background: rgba(11, 18, 16, 0.5);
-		font-size: 10px;
-		color: var(--accent);
+		font-family: var(--mono);
+		font-size: 11px;
+		line-height: 1.4;
+		color: var(--muted);
+		white-space: nowrap;
 	}
 
 	.forecast-body {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
-		gap: 18px;
+		grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
 		align-items: end;
+		gap: 16px 24px;
+	}
+
+	.median-block {
+		min-width: 0;
 	}
 
 	.median-label {
+		font-family: var(--mono);
 		font-size: 11px;
+		line-height: 1.4;
 		color: var(--muted);
 	}
 
 	.median-value {
-		margin: 2px 0 4px;
+		margin-top: 8px;
 		font-family: var(--mono);
-		font-size: 27px;
-		font-weight: 500;
-		letter-spacing: -0.03em;
-		color: var(--paper);
 		font-variant-numeric: tabular-nums;
+		font-size: 30px;
+		font-weight: 500;
+		line-height: 1.05;
+		color: var(--text);
+		white-space: nowrap;
 	}
 
 	.median-meta {
 		display: flex;
 		flex-wrap: wrap;
-		align-items: center;
-		gap: 5px;
+		gap: 6px;
+		margin-top: 8px;
+		font-family: var(--mono);
 		font-size: 11px;
+		line-height: 1.4;
 		color: var(--muted);
 	}
 
+	.median-meta .delta {
+		font-size: 11px;
+	}
+
 	.sep {
-		color: var(--muted-2);
+		color: var(--line-strong);
 	}
 
 	.ladder {
@@ -268,134 +276,134 @@ let modelFile = $derived(
 	.ladder-head {
 		display: flex;
 		justify-content: space-between;
-		font-size: 10.5px;
-		color: var(--muted-2);
+		gap: 12px;
+		font-family: var(--mono);
+		font-size: 11px;
+		line-height: 1.4;
+		color: var(--muted);
 	}
 
 	.ladder-track {
 		position: relative;
-		height: 12px;
+		height: 8px;
+		border: 1px solid var(--line);
+		border-radius: 0;
+		background: var(--surface);
 	}
 
 	.band-outer {
 		position: absolute;
-		inset: 2px 0;
-		border-radius: 999px;
-		background: color-mix(in srgb, var(--accent) 16%, transparent);
+		inset: 0;
+		background: rgba(255, 176, 0, 0.16);
 	}
 
 	.band-inner {
 		position: absolute;
-		top: 2px;
-		bottom: 2px;
-		border-radius: 999px;
-		background: color-mix(in srgb, var(--accent) 34%, transparent);
+		top: 0;
+		bottom: 0;
+		background: rgba(255, 176, 0, 0.32);
 	}
 
 	.median-line {
 		position: absolute;
-		top: 0;
-		bottom: 0;
+		top: -3px;
+		bottom: -3px;
 		width: 2px;
 		margin-left: -1px;
-		background: var(--accent);
-		border-radius: 2px;
-	}
-
-	.median-dot {
-		position: absolute;
-		top: 50%;
-		left: 50%;
-		width: 8px;
-		height: 8px;
-		border-radius: 50%;
-		background: var(--ink);
-		border: 2px solid var(--accent);
-		transform: translate(-50%, -50%);
+		background: var(--amber);
 	}
 
 	.ladder-labels {
 		display: flex;
 		justify-content: space-between;
 		gap: 8px;
-		font-size: 10.5px;
-		color: var(--paper-dim);
+		font-family: var(--mono);
+		font-size: 11px;
+		line-height: 1.35;
+		color: var(--text-2);
 	}
 
 	.ladder-labels span {
 		display: flex;
 		flex-direction: column;
-		gap: 1px;
+		gap: 2px;
+	}
+
+	.ladder-labels small {
+		font-family: var(--mono);
+		font-size: 11px;
+		color: var(--muted);
 	}
 
 	.ladder-labels .mid {
 		text-align: center;
-		color: var(--accent);
 	}
 
 	.ladder-labels .right {
 		text-align: right;
 	}
 
-	.ladder-labels small {
-		font-size: 9px;
-		color: var(--muted-2);
-	}
-
 	.forecast-footer {
 		display: flex;
 		flex-direction: column;
-		gap: 5px;
-		padding-top: 10px;
+		gap: 8px;
+		padding-top: 12px;
 		border-top: 1px solid var(--line-soft);
 	}
 
 	.calendar-line {
 		display: flex;
 		flex-wrap: wrap;
-		align-items: baseline;
-		gap: 7px;
+		gap: 6px 10px;
+		font-family: var(--mono);
 		font-size: 11px;
+		line-height: 1.4;
 	}
 
 	.calendar-label {
-		color: var(--muted-2);
+		color: var(--muted);
 	}
 
 	.calendar-events {
-		color: var(--kunyit);
-		font-family: var(--mono);
-		font-size: 10.5px;
+		color: var(--amber);
 	}
 
 	.calendar-events.muted {
-		color: var(--muted-2);
+		color: var(--muted);
 	}
 
 	.caveat {
-		font-size: 10.5px;
-		line-height: 1.4;
-		color: var(--muted-2);
+		font-size: 11.5px;
+		line-height: 1.45;
+		color: var(--muted);
 	}
 
 	.empty {
-		padding: 16px 0 10px;
 		display: flex;
 		flex-direction: column;
-		gap: 4px;
+		gap: 6px;
+	}
+
+	.empty p:first-child {
 		font-size: 13px;
-		color: var(--paper-dim);
+		color: var(--text-2);
 	}
 
 	.empty-hint {
-		font-size: 11.5px;
-		color: var(--muted-2);
+		font-size: 12px;
+		line-height: 1.45;
+		color: var(--muted);
 	}
 
-	@media (max-width: 1180px) {
+	@media (max-width: 900px) {
+		.forecast-card {
+			padding: 16px;
+		}
+	}
+
+	@media (max-width: 760px) {
 		.forecast-body {
-			grid-template-columns: 1fr;
-			gap: 12px;
+			grid-template-columns: minmax(0, 1fr);
 		}
 	}
 </style>

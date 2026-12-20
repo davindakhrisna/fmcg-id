@@ -1,0 +1,177 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      release_name: ${{ steps.version.outputs.release_name }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - name: Compute release version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Stable release tags must look like vX.Y.Z" >&2
+              exit 1
+            fi
+            VERSION="${TAG#v}"
+            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+            echo "release_name=stable v$VERSION" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          else
+            VERSION="0.0.${GITHUB_RUN_NUMBER}"
+            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+            echo "tag=snapshot-v$VERSION" >> "$GITHUB_OUTPUT"
+            echo "release_name=snapshot v$VERSION" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            platform: linux-x86_64
+            bundles: deb,appimage
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform: windows-x86_64
+            bundles: nsis
+          - os: macos-15
+            target: aarch64-apple-darwin
+            platform: macos-aarch64
+            bundles: dmg
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            platform: macos-x86_64
+            bundles: dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libsoup-3.0-dev \
+            libssl-dev \
+            libxdo-dev \
+            libxcb1-dev \
+            libfuse2 \
+            patchelf \
+            build-essential
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            worker/package-lock.json
+      - uses: astral-sh/setup-uv@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+      - name: Install worker and desktop dependencies
+        run: |
+          npm ci --prefix worker
+          npm ci --prefix desktop
+      - name: Sync sidecar build environment
+        run: |
+          uv python install 3.13
+          uv sync --project sidecar --group dev
+      - name: Build worker bundle
+        run: node scripts/build-worker.mjs
+      - name: Build bundled sidecar
+        run: node scripts/build-sidecar.mjs --target ${{ matrix.target }}
+      - name: Smoke test bundled sidecar
+        shell: bash
+        run: |
+          BIN=".tmp/sidecar-build/${{ matrix.target }}/dist/open-fmcg-sidecar"
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            BIN="${BIN}.exe"
+          fi
+          "$BIN" --help
+          "$BIN" init --db smoke-sidecar.duckdb
+          "$BIN" init --db smoke-sidecar.duckdb --purge-sample
+      - name: Generate release Tauri config
+        run: node scripts/make-release-config.mjs --version ${{ needs.meta.outputs.version }}
+      - name: Build desktop bundles
+        working-directory: desktop
+        run: npx tauri build --target ${{ matrix.target }} --config src-tauri/.release-config.json --bundles ${{ matrix.bundles }}
+      - name: Collect release artifacts
+        shell: bash
+        run: |
+          node scripts/collect-artifacts.mjs \
+            --source "desktop/src-tauri/target/${{ matrix.target }}/release/bundle" \
+            --fallback "desktop/src-tauri/target/release/bundle" \
+            --out artifacts \
+            --prefix "open-fmcg-${{ needs.meta.outputs.version }}-${{ matrix.platform }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: open-fmcg-${{ needs.meta.outputs.version }}-${{ matrix.platform }}
+          path: artifacts/
+          if-no-files-found: error
+
+  publish:
+    needs: [meta, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Create checksums
+        working-directory: release-assets
+        shell: bash
+        run: |
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          RELEASE_NAME: ${{ needs.meta.outputs.release_name }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+          TARGET_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            find release-assets -maxdepth 1 -type f -print0 | xargs -0 -n1 gh release upload "$TAG" --clobber
+          else
+            if [[ "$PRERELEASE" == "true" ]]; then
+              gh release create "$TAG" --target "$TARGET_SHA" --title "$RELEASE_NAME" --prerelease --generate-notes
+            else
+              gh release create "$TAG" --title "$RELEASE_NAME" --generate-notes
+            fi
+            find release-assets -maxdepth 1 -type f -print0 | xargs -0 -n1 gh release upload "$TAG" --clobber
+          fi

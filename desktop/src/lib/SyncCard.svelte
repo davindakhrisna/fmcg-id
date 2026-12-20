@@ -1,5 +1,6 @@
 <script lang="ts">
 import { formatDate, formatTimestampWib } from "../lib/format";
+import { type Locale, t } from "../lib/i18n";
 import type { AppInfo, CloudStatus, Dashboard } from "../lib/types";
 
 let {
@@ -7,23 +8,31 @@ let {
 	appInfo,
 	cloud,
 	cloudState,
+	cloudUnconfigured = false,
 	isTauri,
 	busy,
 	notice,
 	error,
+	locale = "id",
 	onRunForecast,
 	onPush,
+	onDownloadModel,
+	onOpenSettings,
 }: {
 	dashboard: Dashboard;
 	appInfo: AppInfo | null;
 	cloud: CloudStatus | null;
 	cloudState: "online" | "offline" | "idle" | "stale";
+	cloudUnconfigured?: boolean;
 	isTauri: boolean;
-	busy: "forecast" | "push" | null;
+	busy: "forecast" | "push" | "model" | "cloud" | null;
 	notice: string | null;
 	error: string | null;
+	locale?: Locale;
 	onRunForecast: () => void;
 	onPush: () => void;
+	onDownloadModel: () => void;
+	onOpenSettings: () => void;
 } = $props();
 
 let seriesCount = $derived(dashboard.series.length);
@@ -59,104 +68,137 @@ let observationSpan = $derived.by(() => {
 });
 let dbName = $derived(
 	appInfo
-		? (appInfo.db_path.split("/").filter(Boolean).pop() ?? appInfo.db_path)
-		: "DuckDB lokal",
+		? (appInfo.db_path.split(/[\\/]/).filter(Boolean).pop() ?? appInfo.db_path)
+		: t(locale, "sync.webDatabase"),
+);
+let numberFmt = $derived(
+	new Intl.NumberFormat(locale === "en" ? "en-US" : "id-ID"),
 );
 let cloudSummary = $derived.by(() => {
-	if (cloudState === "offline") return "Worker lokal belum aktif";
+	if (cloudUnconfigured) return t(locale, "settings.notConfigured");
+	if (cloudState === "offline") return t(locale, "cloud.statusOffline");
 	if (cloudState === "idle" || !cloud?.synced)
-		return "Belum ada snapshot di cloud";
-	if (cloudState === "stale") return "Perlu push (lokal lebih baru)";
-	return `Tersinkron ${cloud.synced_at ? formatTimestampWib(cloud.synced_at) : "—"}`;
+		return t(locale, "cloud.statusIdle");
+	if (cloudState === "stale") return t(locale, "cloud.statusStale");
+	return t(locale, "cloud.statusSynced", {
+		time: cloud.synced_at
+			? formatTimestampWib(cloud.synced_at, locale)
+			: t(locale, "common.dash"),
+	});
 });
 let cloudCounts = $derived(
 	cloud && cloud.synced && !cloud.offline
-		? `${(cloud.series_count ?? 0).toLocaleString("id-ID")} seri · ${(cloud.observation_count ?? 0).toLocaleString("id-ID")} observasi · ${(cloud.forecast_count ?? 0).toLocaleString("id-ID")} forecast`
+		? t(locale, "cloud.counts", {
+				series: numberFmt.format(cloud.series_count ?? 0),
+				observations: numberFmt.format(cloud.observation_count ?? 0),
+				forecasts: numberFmt.format(cloud.forecast_count ?? 0),
+			})
 		: null,
 );
-let numberFmt = new Intl.NumberFormat("id-ID");
 </script>
 
-<section class="panel-card sync-card">
+<section class="sheet-section sync-card">
 	<div class="panel-title-row">
-		<h2 class="panel-title">Snapshot &amp; sinkronisasi</h2>
-		<span class="mode-pill mono">{isTauri ? "Tauri · lokal" : "pratinjau web"}</span>
+		<h2 class="panel-title">{t(locale, "sync.title")}</h2>
+		<span class="mode mono">
+			{isTauri ? t(locale, "sync.modeTauri") : t(locale, "sync.modeWeb")}
+		</span>
 	</div>
 
 	<dl class="facts">
 		<div>
-			<dt>Database</dt>
+			<dt>{t(locale, "sync.database")}</dt>
 			<dd class="mono" title={appInfo?.db_path ?? "desktop/public/dashboard.json"}>
 				{dbName}
-				<span class="dim">· {numberFmt.format(seriesCount)} seri · {numberFmt.format(observationCount)} titik</span>
+				<span class="dim">
+					{t(locale, "sync.dbCounts", {
+						series: numberFmt.format(seriesCount),
+						points: numberFmt.format(observationCount),
+					})}
+				</span>
 			</dd>
 		</div>
 		<div>
-			<dt>Rentang data</dt>
+			<dt>{t(locale, "sync.dataRange")}</dt>
 			<dd class="mono">
 				{#if observationSpan}
-					{formatDate(observationSpan.first, "full")} – {formatDate(observationSpan.last, "full")}
+					{formatDate(observationSpan.first, "full", locale)} - {formatDate(observationSpan.last, "full", locale)}
 				{:else}
-					—
+					-
 				{/if}
 			</dd>
 		</div>
 		<div>
-			<dt>Forecast lokal</dt>
+			<dt>{t(locale, "sync.localForecast")}</dt>
 			<dd class="mono">
 				{#if forecastCount > 0}
-					{numberFmt.format(forecastCount)} titik · {forecastedSeriesCount}/{seriesCount} seri
-					<span class="dim">· {latestForecast ? formatTimestampWib(latestForecast) : "—"}</span>
+					{t(locale, "sync.forecastCounts", {
+						points: numberFmt.format(forecastCount),
+						forecasted: forecastedSeriesCount,
+						series: seriesCount,
+					})}
+					<span class="dim">
+						| {latestForecast ? formatTimestampWib(latestForecast, locale) : "-"}
+					</span>
 				{:else}
-					<span class="dim">belum dijalankan</span>
+					<span class="dim">{t(locale, "sync.notRun")}</span>
 				{/if}
 			</dd>
 			{#if unforecastedSeriesCount > 0}
-				<p class="fact-sub">
-					{unforecastedSeriesCount} seri historis saja (&lt;128 observasi)
-				</p>
+				<dd class="fact-sub">
+					{t(locale, "sync.historyOnly", { count: unforecastedSeriesCount })}
+				</dd>
 			{/if}
 		</div>
 		<div>
-			<dt>Cloud MCP</dt>
+			<dt>{t(locale, "sync.cloudMcp")}</dt>
 			<dd
-			class={[
-				"mono",
-				{
-					good: cloudState === "online",
-					warn: cloudState === "offline" || cloudState === "stale",
-				},
-			]}
-		>
+				class={[
+					"mono",
+					{
+						good: !cloudUnconfigured && cloudState === "online",
+						warn:
+							!cloudUnconfigured &&
+							(cloudState === "offline" || cloudState === "stale"),
+					},
+				]}
+			>
 				{cloudSummary}
 			</dd>
 			{#if cloudCounts}
-				<p class="cloud-sub">{cloudCounts}</p>
+				<dd class="cloud-sub">{cloudCounts}</dd>
 			{/if}
 		</div>
 		{#if models.length > 0}
 			<div>
-				<dt>Model</dt>
+				<dt>{t(locale, "sync.model")}</dt>
 				<dd class="mono model-line" title={models.join(", ")}>{models.join(", ")}</dd>
 			</div>
 		{/if}
 	</dl>
 
 	{#if isTauri && appInfo && !appInfo.model_present}
-		<p class="inline-warning">
-			Model ONNX belum ada di <span class="mono">{appInfo.model_path}</span>. Jalankan
-			<span class="mono">uv run --project sidecar fmcg-fetch-model</span>.
-		</p>
+		<div class="inline-warning model-missing">
+			<p>{t(locale, "model.missing", { path: appInfo.model_path })}</p>
+			<button
+				type="button"
+				class="btn ghost"
+				disabled={busy !== null}
+				onclick={onDownloadModel}
+			>
+				{busy === "model" ? t(locale, "model.downloading") : t(locale, "model.downloadButton")}
+			</button>
+		</div>
 	{/if}
 
 	<div class="actions">
 		<button
 			type="button"
 			class="btn primary"
-			disabled={!isTauri || busy !== null}
+			disabled={!isTauri || busy !== null || !appInfo?.model_present}
 			onclick={onRunForecast}
 		>
-			{busy === "forecast" ? "Menghitung forecast…" : "Jalankan forecast"}
+			{busy === "forecast" ? t(locale, "sync.runningForecast") : t(locale, "sync.runForecast")}
 		</button>
 		<button
 			type="button"
@@ -164,15 +206,17 @@ let numberFmt = new Intl.NumberFormat("id-ID");
 			disabled={!isTauri || busy !== null}
 			onclick={onPush}
 		>
-			{busy === "push" ? "Mengunggah snapshot…" : "Push snapshot"}
+			{busy === "push" ? t(locale, "sync.pushing") : t(locale, "sync.pushSnapshot")}
 		</button>
+		{#if isTauri}
+			<button type="button" class="btn ghost" onclick={onOpenSettings}>
+				{t(locale, "sync.manageService")}
+			</button>
+		{/if}
 	</div>
 
 	{#if !isTauri}
-		<p class="hint">
-			Mode pratinjau web memakai <span class="mono">dashboard.json</span> statis. Aksi
-			forecast dan push aktif saat dijalankan sebagai aplikasi desktop Tauri.
-		</p>
+		<p class="hint">{t(locale, "sync.webHint")}</p>
 	{/if}
 
 	{#if notice}
@@ -187,159 +231,119 @@ let numberFmt = new Intl.NumberFormat("id-ID");
 	.sync-card {
 		display: flex;
 		flex-direction: column;
-		gap: 9px;
-		animation: rise-in 480ms ease both;
+		gap: 14px;
+		min-width: 0;
+		padding: 20px 24px;
 	}
 
-	.mode-pill {
+	.panel-title-row {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 16px;
+	}
+
+	.mode {
 		flex: none;
-		padding: 3px 8px;
-		border-radius: 999px;
-		border: 1px solid var(--line);
-		font-size: 9.5px;
+		font-family: var(--mono);
+		font-size: 11px;
+		line-height: 1.4;
 		color: var(--muted);
+		white-space: nowrap;
 	}
 
 	.facts {
-		margin: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 7px;
+		margin: 0;
 	}
 
 	.facts > div {
 		display: grid;
-		grid-template-columns: 96px minmax(0, 1fr);
-		gap: 10px;
+		grid-template-columns: 104px minmax(0, 1fr);
+		gap: 2px 14px;
 		align-items: baseline;
-		padding-bottom: 6px;
-		border-bottom: 1px dashed var(--line-soft);
-	}
-
-	.facts > div:last-child {
-		border-bottom: 0;
-		padding-bottom: 0;
+		padding: 7px 0;
+		border-top: 1px solid var(--line);
 	}
 
 	dt {
+		font-family: var(--mono);
 		font-size: 11px;
-		color: var(--muted-2);
+		line-height: 1.45;
+		color: var(--muted);
 	}
 
 	dd {
 		margin: 0;
-		font-size: 11.5px;
-		color: var(--paper-dim);
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	dd.good {
-		color: var(--pandan);
-	}
-
-	dd.warn {
-		color: var(--kunyit);
+		min-width: 0;
+		font-family: var(--mono);
+		font-size: 12px;
+		line-height: 1.45;
+		color: var(--text);
+		overflow-wrap: anywhere;
 	}
 
 	.dim {
-		color: var(--muted-2);
+		color: var(--muted);
+	}
+
+	.good {
+		color: var(--amber);
+	}
+
+	.warn {
+		color: var(--orange);
+	}
+
+	.fact-sub,
+	.cloud-sub {
+		grid-column: 2;
+		font-family: var(--mono);
+		font-size: 11px;
+		line-height: 1.4;
+		color: var(--muted);
 	}
 
 	.model-line {
-		font-size: 10.5px;
+		word-break: break-word;
 	}
 
-	.cloud-sub,
-	.fact-sub {
-		grid-column: 2;
-		margin: 2px 0 0;
-		font-size: 10px;
-		color: var(--muted-2);
+	.inline-warning {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 8px;
+		padding: 10px 12px;
+		border-left: 2px solid var(--orange);
+		background: var(--surface);
+		font-size: 12px;
+		line-height: 1.45;
+		color: var(--text-2);
+		overflow-wrap: anywhere;
 	}
 
 	.actions {
 		display: flex;
-		gap: 8px;
 		flex-wrap: wrap;
-		margin-top: 2px;
+		gap: 8px;
 	}
 
-	.btn {
-		padding: 8px 13px;
-		border-radius: 9px;
-		border: 1px solid transparent;
-		font-size: 12.5px;
-		font-weight: 600;
-		transition:
-			background-color 140ms ease,
-			border-color 140ms ease,
-			color 140ms ease;
-	}
-
-	.btn:focus-visible {
-		outline: 2px solid var(--pandan);
-		outline-offset: 2px;
-	}
-
-	.btn.primary {
-		background: var(--pandan);
-		color: #112008;
-	}
-
-	.btn.primary:hover:not(:disabled) {
-		filter: brightness(1.06);
-	}
-
-	.btn.ghost {
-		background: transparent;
-		border-color: var(--line);
-		color: var(--paper);
-	}
-
-	.btn.ghost:hover:not(:disabled) {
-		border-color: #3b5445;
-		background: rgba(241, 236, 221, 0.04);
-	}
-
-	.btn:disabled {
-		opacity: 0.42;
-	}
-
-	.hint,
-	.inline-warning {
-		font-size: 10.5px;
+	.hint {
+		font-size: 11.5px;
 		line-height: 1.45;
-		color: var(--muted-2);
+		color: var(--muted);
 	}
 
-	.inline-warning {
-		color: var(--kunyit);
-		padding: 7px 9px;
-		border-radius: 8px;
-		background: rgba(242, 181, 68, 0.08);
-		border: 1px solid rgba(242, 181, 68, 0.22);
+	@media (max-width: 900px) {
+		.sync-card {
+			padding: 16px;
+		}
 	}
 
-	.notice,
-	.error {
-		padding: 8px 10px;
-		border-radius: 8px;
-		font-size: 11px;
-		line-height: 1.4;
-	}
-
-	.notice {
-		color: var(--pandan);
-		background: rgba(184, 242, 74, 0.08);
-		border: 1px solid rgba(184, 242, 74, 0.22);
-	}
-
-	.error {
-		color: #ffb4a4;
-		background: rgba(255, 107, 74, 0.1);
-		border: 1px solid rgba(255, 107, 74, 0.32);
-		word-break: break-word;
+	@media (max-width: 760px) {
+		.facts > div {
+			grid-template-columns: 92px minmax(0, 1fr);
+		}
 	}
 </style>

@@ -7,7 +7,7 @@ import { readLimitedBody } from "./security";
 import type { Env } from "./types";
 import { FREQUENCIES, type Frequency, LENSES, type Lens } from "./types";
 
-const SERVER_NAME = "fmcg-id";
+const SERVER_NAME = "open-fmcg";
 const SERVER_VERSION = "0.2.0";
 const LATEST_PROTOCOL_VERSION = "2025-11-25";
 const SUPPORTED_PROTOCOL_VERSIONS = [
@@ -136,7 +136,7 @@ const TOOL_DEFINITIONS = [
 	{
 		name: "get_forecast",
 		description:
-			"Get the latest TimesFM 3.0 ONNX quantile forecast for one series. Each point contains ts, horizon, and q10–q90 (median is q50). Also returns the series metadata, model, generated_at timestamp, and last_observation.",
+			"Get the latest TimesFM 3.0 ONNX quantile forecast for one series. Each point contains ts, horizon, and q10-q90 (median is q50). Also returns the series metadata, model, generated_at timestamp, and last_observation.",
 		inputSchema: {
 			type: "object",
 			properties: {

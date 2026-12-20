@@ -1120,20 +1120,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fmcg-id-desktop"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "duckdb",
- "libc",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "ureq 2.12.1",
-]
-
-[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2536,6 +2522,22 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "open-fmcg-desktop"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "duckdb",
+ "getrandom 0.3.4",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tauri",
+ "tauri-build",
+ "ureq 2.12.1",
+]
 
 [[package]]
 name = "option-ext"

@@ -4,15 +4,15 @@ from datetime import date
 from pathlib import Path
 
 import duckdb
-import fmcg_forecast.model as model_module
+import open_fmcg_forecast.model as model_module
 import pytest
-from fmcg_forecast.config import (
+from open_fmcg_forecast.config import (
     DEFAULT_MODEL_FILENAME,
     FULL_INT8_MODEL_FILENAME,
     default_model_path,
 )
-from fmcg_forecast.forecast import run_forecast
-from fmcg_forecast.model import (
+from open_fmcg_forecast.forecast import run_forecast
+from open_fmcg_forecast.model import (
     CONTEXT_LENGTH,
     MAX_HORIZON,
     MODEL_SPECS,
@@ -23,7 +23,7 @@ from fmcg_forecast.model import (
     fetch_model,
     verify_model_file,
 )
-from fmcg_forecast.seed import run_seed
+from open_fmcg_forecast.seed import run_seed
 
 
 def test_model_requires_existing_file(tmp_path: Path) -> None:
@@ -57,7 +57,7 @@ def test_verify_model_file_detects_size_and_checksum_mismatch(tmp_path: Path) ->
 
 
 def test_resolve_target_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.delenv("FMCG_ONNX_MODEL", raising=False)
+    monkeypatch.delenv("OPEN_FMCG_ONNX_MODEL", raising=False)
     default_target = _resolve_target(None, DEFAULT_MODEL_FILENAME)
     assert default_target.name == DEFAULT_MODEL_FILENAME
     assert default_target.parent.name == "models"
@@ -71,7 +71,7 @@ def test_resolve_target_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     exact_target = _resolve_target(tmp_path / "custom.onnx", DEFAULT_MODEL_FILENAME)
     assert exact_target == tmp_path / "custom.onnx"
 
-    monkeypatch.setenv("FMCG_ONNX_MODEL", str(tmp_path / "env-model.onnx"))
+    monkeypatch.setenv("OPEN_FMCG_ONNX_MODEL", str(tmp_path / "env-model.onnx"))
     assert _resolve_target(None, DEFAULT_MODEL_FILENAME) == tmp_path / "env-model.onnx"
 
 
@@ -112,7 +112,7 @@ def test_fetch_model_downloads_verifies_and_moves_into_place(
     assert target.read_bytes() == content
     assert calls[0]["revision"] == "pinned-revision"
     assert calls[0]["repo_id"] == model_module.MODEL_REPO
-    assert list(tmp_path.glob(".fmcg-model-*")) == []
+    assert list(tmp_path.glob(".open-fmcg-model-*")) == []
 
     calls.clear()
     assert fetch_model(tmp_path, spec.filename) == target
@@ -121,7 +121,7 @@ def test_fetch_model_downloads_verifies_and_moves_into_place(
 
 @pytest.mark.skipif(
     not default_model_path().is_file(),
-    reason="TimesFM ONNX model not downloaded (run fmcg-fetch-model)",
+    reason="TimesFM ONNX model not downloaded (run open-fmcg-fetch-model)",
 )
 def test_real_onnx_model_forecast(tmp_path: Path) -> None:
     model = TimesFmOnnx(default_model_path(), threads=2)
@@ -140,7 +140,7 @@ def test_real_onnx_model_forecast(tmp_path: Path) -> None:
         assert all(math.isfinite(value) for value in ordered)
         assert 80.0 < point["q50"] < 240.0
 
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     run_seed(db_path, as_of=date(2026, 12, 19))
     summary = run_forecast(
         db_path=db_path,

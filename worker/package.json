@@ -1,5 +1,5 @@
 {
-	"name": "fmcg-id-worker",
+	"name": "open-fmcg-worker",
 	"private": true,
 	"type": "module",
 	"scripts": {
@@ -7,8 +7,8 @@
 		"deploy": "wrangler deploy",
 		"typecheck": "tsc --noEmit --strict --target ES2022 --module ESNext --moduleResolution Bundler --lib ES2022 --types @cloudflare/workers-types --skipLibCheck --isolatedModules --verbatimModuleSyntax src/index.ts",
 		"test": "node scripts/e2e.mjs",
-		"db:migrate:local": "wrangler d1 migrations apply fmcg-id --local",
-		"db:migrate:remote": "wrangler d1 migrations apply fmcg-id --remote"
+		"db:migrate:local": "wrangler d1 migrations apply open-fmcg --local",
+		"db:migrate:remote": "wrangler d1 migrations apply open-fmcg --remote"
 	},
 	"dependencies": {
 		"drizzle-orm": "^0.45.4",

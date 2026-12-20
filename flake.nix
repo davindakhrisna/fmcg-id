@@ -46,11 +46,11 @@
           export UV_PYTHON_INSTALL_DIR="$PWD/.direnv/uv-python"
           export LD_LIBRARY_PATH="${pkgs.xz.out}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           mkdir -p "$CARGO_HOME"
-          echo "⚡ [FMCG ID Dev Environment]"
-          echo "  • Rust:    $(rustc --version 2>/dev/null || echo 'ready')"
-          echo "  • Node:    $(node --version 2>/dev/null || echo 'ready')"
-          echo "  • uv:      $(uv --version 2>/dev/null || echo 'ready')"
-          echo "  • DuckDB:  $(duckdb --version 2>/dev/null || echo 'ready')"
+          echo "[Open FMCG Dev Environment]"
+          echo "  - Rust:    $(rustc --version 2>/dev/null || echo 'ready')"
+          echo "  - Node:    $(node --version 2>/dev/null || echo 'ready')"
+          echo "  - uv:      $(uv --version 2>/dev/null || echo 'ready')"
+          echo "  - DuckDB:  $(duckdb --version 2>/dev/null || echo 'ready')"
         '';
       };
     });

@@ -20,6 +20,7 @@ export interface SeriesMeta {
 	source: string;
 	category: string;
 	updated_at: string;
+	calendar?: string;
 }
 
 export interface Observation {
@@ -53,11 +54,52 @@ export interface Dashboard {
 }
 
 export interface AppInfo {
+	version: string;
 	db_path: string;
+	db_present: boolean;
 	sync_url: string;
+	cloud_configured: boolean;
+	mcp_url: string;
+	oauth_url: string;
+	owner_password?: string | null;
+	account_id?: string | null;
+	database_id?: string | null;
+	script_name?: string | null;
+	subdomain?: string | null;
+	api_token_saved: boolean;
 	model_path: string;
 	model_present: boolean;
 	desktop_id: string;
+	sidecar_bundled: boolean;
+}
+
+export interface CloudSetupResult {
+	ok: boolean;
+	sync_url: string;
+	mcp_url: string;
+	oauth_url: string;
+	owner_password: string;
+	account_id: string;
+	database_id: string;
+	script_name: string;
+	subdomain: string;
+}
+
+export interface BootstrapResult {
+	created: boolean;
+	db_path: string;
+}
+
+export interface ModelDownloadStatus {
+	downloading: boolean;
+	bytes: number;
+	total: number;
+	model_path: string;
+}
+
+export interface ModelFetchResult {
+	downloaded: boolean;
+	model_path: string;
 }
 
 export interface CloudStatus {

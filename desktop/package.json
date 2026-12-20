@@ -1,5 +1,5 @@
 {
-	"name": "fmcg-id-desktop",
+	"name": "open-fmcg-desktop",
 	"private": true,
 	"type": "module",
 	"scripts": {
@@ -8,7 +8,7 @@
 		"preview": "vite preview",
 		"tauri": "tauri",
 		"check": "svelte-check --no-tsconfig --output human",
-		"typecheck": "tsc --noEmit --strict --target ES2022 --module ESNext --moduleResolution Bundler --lib ES2022,DOM,DOM.Iterable --skipLibCheck --isolatedModules --verbatimModuleSyntax src/lib/types.ts src/lib/format.ts src/lib/data.ts src/lib/backend.ts src/lib/chart.ts vite.config.ts",
+		"typecheck": "tsc --noEmit --strict --target ES2022 --module ESNext --moduleResolution Bundler --lib ES2022,DOM,DOM.Iterable --skipLibCheck --isolatedModules --verbatimModuleSyntax src/lib/types.ts src/lib/format.ts src/lib/data.ts src/lib/analysis.ts src/lib/demand.ts src/lib/export.ts src/lib/backend.ts src/lib/chart.ts vite.config.ts",
 		"test": "vitest run"
 	},
 	"dependencies": {

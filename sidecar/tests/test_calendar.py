@@ -1,7 +1,7 @@
 from datetime import date
 
 import pytest
-from fmcg_forecast.calendar_id import calendar_events, daily_event_pressure
+from open_fmcg_forecast.calendar_id import calendar_events, daily_event_pressure
 
 
 def test_calendar_events_cover_lebaran_ramadan_nataru_payday() -> None:

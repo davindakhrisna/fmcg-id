@@ -13,6 +13,7 @@ import { onMount } from "svelte";
 import { axisTickStyle, buildChartModel } from "../lib/chart";
 import type { SeriesBundle } from "../lib/data";
 import { formatDate, parseIsoDate } from "../lib/format";
+import { type Locale, seriesTitle, t } from "../lib/i18n";
 import type { CalendarEvent } from "../lib/types";
 
 echarts.use([
@@ -29,10 +30,12 @@ let {
 	bundle,
 	events,
 	accent,
+	locale = "id",
 }: {
 	bundle: SeriesBundle;
 	events: CalendarEvent[];
 	accent: string;
+	locale?: Locale;
 } = $props();
 
 type RangeKey = "all" | "5y" | "1y" | "forecast";
@@ -42,7 +45,7 @@ let chart: echarts.ECharts | null = null;
 let resizeObserver: ResizeObserver | null = null;
 let activeRange = $state<RangeKey | null>("all");
 let programmaticZoom = false;
-let model = $derived(buildChartModel(bundle, events, accent));
+let model = $derived(buildChartModel(bundle, events, accent, locale));
 let currentTickStyle: "day" | "tick" = "tick";
 
 function syncTickStyle() {
@@ -71,7 +74,7 @@ function syncTickStyle() {
 	chart.setOption({
 		xAxis: {
 			axisLabel: {
-				formatter: (value: string) => formatDate(value, nextStyle),
+				formatter: (value: string) => formatDate(value, nextStyle, locale),
 			},
 		},
 	});
@@ -135,42 +138,42 @@ function zoomTo(range: RangeKey) {
 }
 </script>
 
-<div class="chart-shell" style:--accent={accent}>
+<div class="chart-shell">
 	<div class="chart-toolbar">
-		<span class="zoom-hint">Scroll untuk zoom · geser untuk menelusuri</span>
-		<div class="range-chips" role="group" aria-label="Rentang grafik">
+		<div class="range-tabs" role="group" aria-label={t(locale, "price.range")}>
 			<button
 				type="button"
 				class={{ active: activeRange === "all" }}
 				aria-pressed={activeRange === "all"}
-				onclick={() => zoomTo("all")}>10 tahun</button
+				onclick={() => zoomTo("all")}>{t(locale, "price.range10y")}</button
 			>
 			<button
 				type="button"
 				class={{ active: activeRange === "5y" }}
 				aria-pressed={activeRange === "5y"}
-				onclick={() => zoomTo("5y")}>5 tahun</button
+				onclick={() => zoomTo("5y")}>{t(locale, "price.range5y")}</button
 			>
 			<button
 				type="button"
 				class={{ active: activeRange === "1y" }}
 				aria-pressed={activeRange === "1y"}
-				onclick={() => zoomTo("1y")}>1 tahun</button
+				onclick={() => zoomTo("1y")}>{t(locale, "price.range1y")}</button
 			>
 			<button
 				type="button"
 				class={{ active: activeRange === "forecast" }}
 				aria-pressed={activeRange === "forecast"}
 				disabled={!model.hasForecast}
-				onclick={() => zoomTo("forecast")}>Fokus proyeksi</button
+				onclick={() => zoomTo("forecast")}>{t(locale, "price.rangeForecast")}</button
 			>
 		</div>
+		<span class="zoom-hint">{t(locale, "price.scrollHint")}</span>
 	</div>
 	<div
 		class="chart-canvas"
 		bind:this={container}
 		role="img"
-		aria-label={`Grafik ${bundle.meta.title}: observasi historis dan proyeksi`}
+		aria-label={t(locale, "price.chartAria", { title: seriesTitle(bundle.meta.title, locale) })}
 	></div>
 </div>
 
@@ -178,64 +181,97 @@ function zoomTo(range: RangeKey) {
 	.chart-shell {
 		display: flex;
 		flex-direction: column;
-		gap: 4px;
+		padding: 4px 24px 14px;
+		border-bottom: 1px solid var(--line);
 	}
 
 	.chart-toolbar {
 		display: flex;
-		align-items: center;
+		align-items: flex-end;
 		justify-content: space-between;
-		gap: 12px;
-		padding: 2px 0 4px;
+		gap: 16px;
+		border-bottom: 1px solid var(--line);
+	}
+
+	.range-tabs {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: flex-end;
+		gap: 18px;
+	}
+
+	.range-tabs button {
+		position: relative;
+		height: 34px;
+		padding: 0;
+		border: 0;
+		border-radius: 0;
+		background: transparent;
+		color: var(--muted);
+		font-family: var(--sans);
+		font-size: 12px;
+		font-weight: 500;
+		transition: color 120ms ease;
+	}
+
+	.range-tabs button:hover:not(:disabled) {
+		color: var(--text);
+	}
+
+	.range-tabs button.active {
+		color: var(--amber);
+	}
+
+	.range-tabs button.active::after {
+		content: "";
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: -1px;
+		height: 2px;
+		background: var(--amber);
+	}
+
+	.range-tabs button:disabled {
+		color: var(--faint);
+	}
+
+	.range-tabs button:focus-visible {
+		outline-offset: 2px;
 	}
 
 	.zoom-hint {
-		font-size: 11px;
-		color: var(--muted-2);
-	}
-
-	.range-chips {
-		display: inline-flex;
-		gap: 3px;
-		padding: 3px;
-		border-radius: 9px;
-		border: 1px solid var(--line-soft);
-		background: rgba(11, 18, 16, 0.55);
-	}
-
-	.range-chips button {
-		padding: 5px 9px;
-		border: 0;
-		border-radius: 6px;
-		background: transparent;
-		color: var(--muted);
+		padding-bottom: 9px;
 		font-family: var(--mono);
-		font-size: 10px;
-		transition:
-			background-color 140ms ease,
-			color 140ms ease;
-	}
-
-	.range-chips button:hover:not(:disabled) {
-		color: var(--paper);
-	}
-
-	.range-chips button.active {
-		background: color-mix(in srgb, var(--accent) 16%, transparent);
-		color: var(--accent);
-	}
-
-	.range-chips button:disabled {
-		opacity: 0.38;
-	}
-
-	.range-chips button:focus-visible {
-		outline: 2px solid var(--accent);
-		outline-offset: 1px;
+		font-size: 11px;
+		color: var(--muted);
+		white-space: nowrap;
 	}
 
 	.chart-canvas {
 		width: 100%;
-		height: 324px;
+		height: 340px;
+		margin-top: 10px;
+	}
+
+	@media (max-width: 900px) {
+		.chart-shell {
+			padding: 4px 16px 12px;
+		}
+
+		.chart-toolbar {
+			align-items: flex-start;
+			flex-direction: column;
+			gap: 4px;
+			padding-bottom: 8px;
+		}
+
+		.zoom-hint {
+			padding-bottom: 0;
+		}
+
+		.chart-canvas {
+			height: 280px;
+		}
 	}
 </style>

@@ -1,3 +1,4 @@
+import { type Locale, t } from "./i18n";
 import type { CloudStatus } from "./types";
 
 export type CloudState = "online" | "offline" | "idle" | "stale";
@@ -18,9 +19,9 @@ export function computeCloudState(
 	return "online";
 }
 
-export function cloudStateLabel(state: CloudState): string {
-	if (state === "offline") return "Worker offline";
-	if (state === "stale") return "Cloud perlu push";
-	if (state === "online") return "Cloud tersinkron";
-	return "Cloud belum sinkron";
+export function cloudStateLabel(
+	state: CloudState,
+	locale: Locale = "id",
+): string {
+	return t(locale, `cloud.state.${state}`);
 }

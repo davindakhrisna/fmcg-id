@@ -1,4 +1,4 @@
-CREATE TABLE sync_meta (
+CREATE TABLE IF NOT EXISTS sync_meta (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   active_generation TEXT NOT NULL,
   desktop_id TEXT NOT NULL,
@@ -11,7 +11,7 @@ CREATE TABLE sync_meta (
   model TEXT
 );
 
-CREATE TABLE sync_sessions (
+CREATE TABLE IF NOT EXISTS sync_sessions (
   upload_id TEXT PRIMARY KEY,
   generation TEXT NOT NULL UNIQUE,
   desktop_id TEXT NOT NULL,
@@ -24,9 +24,9 @@ CREATE TABLE sync_sessions (
   status TEXT NOT NULL CHECK (status IN ('uploading', 'committed', 'aborted'))
 );
 
-CREATE INDEX sync_sessions_expires_idx ON sync_sessions (expires_at);
+CREATE INDEX IF NOT EXISTS sync_sessions_expires_idx ON sync_sessions (expires_at);
 
-CREATE TABLE series (
+CREATE TABLE IF NOT EXISTS series (
   generation TEXT NOT NULL,
   id TEXT NOT NULL,
   lens TEXT NOT NULL CHECK (lens IN ('A', 'B', 'C')),
@@ -39,7 +39,7 @@ CREATE TABLE series (
   PRIMARY KEY (generation, id)
 );
 
-CREATE TABLE observations (
+CREATE TABLE IF NOT EXISTS observations (
   generation TEXT NOT NULL,
   series_id TEXT NOT NULL,
   ts TEXT NOT NULL,
@@ -48,7 +48,7 @@ CREATE TABLE observations (
   FOREIGN KEY (generation, series_id) REFERENCES series (generation, id) ON DELETE CASCADE
 );
 
-CREATE TABLE forecasts (
+CREATE TABLE IF NOT EXISTS forecasts (
   generation TEXT NOT NULL,
   series_id TEXT NOT NULL,
   ts TEXT NOT NULL,
@@ -68,7 +68,7 @@ CREATE TABLE forecasts (
   FOREIGN KEY (generation, series_id) REFERENCES series (generation, id) ON DELETE CASCADE
 );
 
-CREATE TABLE oauth_clients (
+CREATE TABLE IF NOT EXISTS oauth_clients (
   client_id TEXT PRIMARY KEY,
   client_secret_hash TEXT,
   client_name TEXT NOT NULL,
@@ -76,7 +76,7 @@ CREATE TABLE oauth_clients (
   created_at TEXT NOT NULL
 );
 
-CREATE TABLE oauth_codes (
+CREATE TABLE IF NOT EXISTS oauth_codes (
   code_hash TEXT PRIMARY KEY,
   client_id TEXT NOT NULL,
   redirect_uri TEXT NOT NULL,
@@ -89,9 +89,9 @@ CREATE TABLE oauth_codes (
   used INTEGER NOT NULL DEFAULT 0
 );
 
-CREATE INDEX oauth_codes_expires_idx ON oauth_codes (expires_at);
+CREATE INDEX IF NOT EXISTS oauth_codes_expires_idx ON oauth_codes (expires_at);
 
-CREATE TABLE oauth_tokens (
+CREATE TABLE IF NOT EXISTS oauth_tokens (
   token_hash TEXT PRIMARY KEY,
   kind TEXT NOT NULL CHECK (kind IN ('access', 'refresh')),
   family_id TEXT NOT NULL,
@@ -104,10 +104,10 @@ CREATE TABLE oauth_tokens (
   created_at INTEGER NOT NULL
 );
 
-CREATE INDEX oauth_tokens_family_idx ON oauth_tokens (family_id);
-CREATE INDEX oauth_tokens_expires_idx ON oauth_tokens (expires_at);
+CREATE INDEX IF NOT EXISTS oauth_tokens_family_idx ON oauth_tokens (family_id);
+CREATE INDEX IF NOT EXISTS oauth_tokens_expires_idx ON oauth_tokens (expires_at);
 
-CREATE TABLE rate_limits (
+CREATE TABLE IF NOT EXISTS rate_limits (
   key TEXT PRIMARY KEY,
   window_start INTEGER NOT NULL,
   hits INTEGER NOT NULL

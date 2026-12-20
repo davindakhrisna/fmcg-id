@@ -6,19 +6,23 @@ from urllib.error import HTTPError
 
 import duckdb
 import pytest
-from fmcg_forecast.ingest import (
+from open_fmcg_forecast.ingest import (
+    PIHPS_SPECS,
     RateLimitedFetcher,
     _parse_price,
     extract_jsonld_price,
+    extract_pihps_temp_id,
     ingest_csv,
+    ingest_pihps,
     ingest_sku,
     ingest_yahoo,
     load_watchlist,
     main,
     parse_csv_points,
+    parse_pihps_chart,
     parse_yahoo_chart,
 )
-from fmcg_forecast.seed import run_seed
+from open_fmcg_forecast.seed import init_database, run_seed
 
 
 class FakeResponse:
@@ -124,7 +128,7 @@ class FakeFetcher:
 
 
 def test_ingest_yahoo_upserts_and_fails_before_writing(tmp_path: Path) -> None:
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     fetcher = FakeFetcher({"IDR%3DX": _yahoo_payload([15000.0, 15100.0, 15200.0])})
     summary = ingest_yahoo(db_path, symbols=["IDR=X"], fetcher=fetcher)
     assert summary["series"] == 1
@@ -186,7 +190,7 @@ def test_parse_csv_points_validates_frequency_and_values(tmp_path: Path) -> None
 
     csv_path = tmp_path / "macro.csv"
     csv_path.write_text("ts,value\n2026-01-01,2.1\n2026-02-01,2.3\n", encoding="utf-8")
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     summary = ingest_csv(
         db_path,
         csv_path,
@@ -282,7 +286,7 @@ def test_watchlist_and_sku_ingest_partial_success(tmp_path: Path) -> None:
             "aqua": b"<html>blocked</html>",
         }
     )
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     summary = ingest_sku(
         db_path,
         watchlist,
@@ -313,7 +317,7 @@ def test_watchlist_and_sku_ingest_partial_success(tmp_path: Path) -> None:
         ).fetchone()
         assert meta[0] == "C"
         assert meta[1] == "daily"
-        assert meta[2] == "JSON-LD harga · shop.example"
+        assert meta[2] == "JSON-LD harga | shop.example"
     finally:
         conn.close()
 
@@ -361,7 +365,7 @@ def test_watchlist_and_sku_ingest_partial_success(tmp_path: Path) -> None:
 def test_ingest_cli_exit_codes(tmp_path: Path, capsys) -> None:
     csv_path = tmp_path / "data.csv"
     csv_path.write_text("ts,value\n2026-01-01,10\n", encoding="utf-8")
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     code = main(
         [
             "csv",
@@ -458,7 +462,7 @@ def test_ingest_yahoo_deduplicates_symbols(tmp_path: Path) -> None:
 def test_ingest_replaces_sample_series_and_invalidates_forecasts(
     tmp_path: Path,
 ) -> None:
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     run_seed(db_path, as_of=date(2026, 12, 19))
     conn = duckdb.connect(str(db_path))
     conn.execute(
@@ -506,7 +510,7 @@ def test_ingest_replaces_sample_series_and_invalidates_forecasts(
 def test_ingest_rejects_prefix_mismatch_metadata_and_future_dates(
     tmp_path: Path,
 ) -> None:
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     run_seed(db_path, as_of=date(2026, 12, 19))
     csv_path = tmp_path / "data.csv"
     csv_path.write_text("ts,value\n2026-12-19,10\n", encoding="utf-8")
@@ -594,7 +598,7 @@ def test_watchlist_rejects_cross_lens_ids_and_reports_type_errors(
         ),
         encoding="utf-8",
     )
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     summary = ingest_sku(
         db_path,
         watchlist,
@@ -611,7 +615,7 @@ def test_watchlist_rejects_cross_lens_ids_and_reports_type_errors(
 def test_ingest_write_is_atomic_on_fresh_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import fmcg_forecast.ingest as ingest_module
+    import open_fmcg_forecast.ingest as ingest_module
 
     db_path = tmp_path / "fresh.duckdb"
 
@@ -641,3 +645,112 @@ def test_ingest_write_is_atomic_on_fresh_database(
         assert tables == 0
     finally:
         conn.close()
+
+
+def test_extract_and_parse_pihps_payload() -> None:
+    html = '<input id="temp_id" name="temp_id" type="hidden" value="abc-123" />'
+    assert extract_pihps_temp_id(html) == "abc-123"
+    with pytest.raises(ValueError, match="temp_id"):
+        extract_pihps_temp_id("<html></html>")
+    payload = json.dumps(
+        {
+            "data": [
+                {
+                    "date": "2026-12-17T00:00:00",
+                    "nominal": 91000.0,
+                    "price_type_id": 1,
+                },
+                {
+                    "date": "2026-12-18T00:00:00",
+                    "nominal": 93200.0,
+                    "price_type_id": 1,
+                },
+                {
+                    "date": "2026-12-18T00:00:00",
+                    "nominal": 99999.0,
+                    "price_type_id": 2,
+                },
+                {"date": "2026-12-19T00:00:00", "nominal": None},
+            ]
+        }
+    )
+    assert parse_pihps_chart(payload) == [
+        (date(2026, 12, 17), 91000.0),
+        (date(2026, 12, 18), 93200.0),
+    ]
+
+
+class FakePihpsClient:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def fetch_text(self, url: str, *, referer: str | None = None) -> str:
+        self.calls.append(url)
+        if url.endswith("/hargapangan"):
+            return '<input id="temp_id" value="pihps-session" />'
+        return json.dumps(
+            {
+                "data": [
+                    {
+                        "date": "2026-12-17T00:00:00",
+                        "nominal": 91000.0,
+                        "price_type_id": 1,
+                    },
+                    {
+                        "date": "2026-12-18T00:00:00",
+                        "nominal": 93200.0,
+                        "price_type_id": 1,
+                    },
+                ]
+            }
+        )
+
+
+def test_ingest_pihps_replaces_sample_and_records_real_source(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "pihps.duckdb"
+    csv_path = tmp_path / "sample.csv"
+    csv_path.write_text("ts,value\n2026-12-17,1000\n2026-12-18,1100\n")
+    ingest_csv(
+        db_path,
+        csv_path,
+        series_id="a:pangan:cabai-merah",
+        lens="A",
+        frequency="daily",
+        title="Cabai merah keriting",
+        unit="IDR/kg",
+        source="PIHPS BI (sample)",
+        category="harga pangan",
+    )
+    client = FakePihpsClient()
+    summary = ingest_pihps(
+        db_path,
+        specs=[PIHPS_SPECS[1]],
+        client=client,
+    )
+    assert summary["series"] == 1
+    assert summary["failed"] == []
+    with duckdb.connect(str(db_path)) as conn:
+        row = conn.execute(
+            "SELECT source FROM series WHERE id = 'a:pangan:cabai-merah'"
+        ).fetchone()
+        values = conn.execute(
+            "SELECT ts, value FROM observations "
+            "WHERE series_id = 'a:pangan:cabai-merah' ORDER BY ts"
+        ).fetchall()
+    assert row == ("PIHPS BI | Pasar Tradisional",)
+    assert [(str(ts), value) for ts, value in values] == [
+        ("2026-12-17", 91000.0),
+        ("2026-12-18", 93200.0),
+    ]
+
+
+def test_init_database_purges_sample_series(tmp_path: Path) -> None:
+    db_path = tmp_path / "init.duckdb"
+    run_seed(db_path, as_of=date(2026, 12, 19))
+    summary = init_database(db_path, purge_sample=True)
+    assert summary["purged_sample_series"] == 32
+    with duckdb.connect(str(db_path)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM series").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0] == 0

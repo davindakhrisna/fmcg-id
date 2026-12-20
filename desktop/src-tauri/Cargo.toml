@@ -1,5 +1,5 @@
 [package]
-name = "fmcg-id-desktop"
+name = "open-fmcg-desktop"
 version = "0.1.0"
 description = "FMCG Indonesia local desktop analytics shell"
 edition = "2021"
@@ -16,3 +16,5 @@ duckdb = { version = "=1.10505.0", features = ["bundled"] }
 ureq = { version = "2.12", features = ["json"] }
 chrono = { version = "0.4", features = ["clock"] }
 libc = "0.2"
+getrandom = "0.3"
+sha2 = "0.11"

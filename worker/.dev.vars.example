@@ -1,6 +1,6 @@
 SYNC_TOKEN=replace-with-a-long-random-token
 OWNER_PASSWORD=replace-with-a-long-random-password
-# Optional for production (defaults to the request origin, e.g. https://fmcg-id.<subdomain>.workers.dev):
-# PUBLIC_BASE_URL=https://fmcg-id.<subdomain>.workers.dev
+# Optional for production (defaults to the request origin, e.g. https://open-fmcg.<subdomain>.workers.dev):
+# PUBLIC_BASE_URL=https://open-fmcg.<subdomain>.workers.dev
 # Optional comma-separated browser origins allowed to call /mcp or OAuth from a browser:
 # ALLOWED_ORIGINS=http://localhost:1420

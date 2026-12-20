@@ -1,6 +1,6 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
-	"name": "fmcg-id",
+	"name": "open-fmcg",
 	"main": "src/index.ts",
 	"compatibility_date": "2026-12-01",
 	"observability": {
@@ -9,8 +9,8 @@
 	"d1_databases": [
 		{
 			"binding": "DB",
-			"database_name": "fmcg-id",
-			// Replace with the id from `wrangler d1 create fmcg-id` before deploying.
+			"database_name": "open-fmcg",
+			// Replace with the id from `wrangler d1 create open-fmcg` before deploying.
 			"database_id": "00000000-0000-0000-0000-000000000000",
 			"migrations_dir": "migrations"
 		}

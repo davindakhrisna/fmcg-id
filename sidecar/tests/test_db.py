@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import duckdb
-import fmcg_forecast.db as db_module
+import open_fmcg_forecast.db as db_module
 import pytest
 
 

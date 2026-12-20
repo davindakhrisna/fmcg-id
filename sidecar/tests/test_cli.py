@@ -1,11 +1,11 @@
 import json
 from pathlib import Path
 
-from fmcg_forecast.cli import fetch_model_main, main, seed_main, snapshot_main
+from open_fmcg_forecast.cli import fetch_model_main, main, seed_main, snapshot_main
 
 
 def test_seed_cli_creates_database_and_requires_force(tmp_path: Path, capsys) -> None:
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     code = seed_main(["--db", str(db_path), "--as-of", "2026-12-19"])
     assert code == 0
     output = json.loads(capsys.readouterr().out)
@@ -26,7 +26,7 @@ def test_seed_cli_creates_database_and_requires_force(tmp_path: Path, capsys) ->
 
 
 def test_snapshot_cli_cloud_vs_dashboard(tmp_path: Path, capsys) -> None:
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     assert seed_main(["--db", str(db_path), "--as-of", "2026-12-19"]) == 0
     capsys.readouterr()
 
@@ -73,7 +73,7 @@ def test_snapshot_cli_cloud_vs_dashboard(tmp_path: Path, capsys) -> None:
 
 
 def test_forecast_cli_reports_errors_cleanly(tmp_path: Path, capsys) -> None:
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     assert seed_main(["--db", str(db_path), "--as-of", "2026-12-19"]) == 0
     capsys.readouterr()
 
@@ -82,7 +82,7 @@ def test_forecast_cli_reports_errors_cleanly(tmp_path: Path, capsys) -> None:
     error = capsys.readouterr().err
     assert "forecast failed" in error
     assert "Traceback" not in error
-    assert "fmcg-fetch-model" in error
+    assert "open-fmcg-fetch-model" in error
 
     code = main(["--db", str(db_path), "--threads", "0"])
     assert code == 1

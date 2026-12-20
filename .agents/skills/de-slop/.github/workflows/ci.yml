@@ -1,0 +1,45 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    # Pinned: ubuntu-latest (26.04) ships no Python 3.9 for setup-python, and
+    # requires-python >= 3.9 is a promise this matrix proves.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # The "stdlib-only, just works" claim is only true if it's true across
+        # versions. No pip install step anywhere — that is the proof.
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Zero-dependency guard
+        run: python3 tests/check_no_deps.py
+      - name: Version strings in sync
+        run: python3 tests/check_version_sync.py
+      - name: Detector self-test
+        run: python3 scripts/flag_slop.py --selftest
+      - name: Detector eval (gated)
+        run: python3 tests/eval.py
+      - name: Rewrite-contract eval (fidelity fixtures)
+        run: python3 tests/rewrite_eval.py
+      - name: Adapters in sync with source
+        run: python3 scripts/build_adapters.py --check
+      - name: Web scorer parity with detector
+        run: python3 tests/check_js_parity.py
+      - name: Benchmark page renders
+        run: python3 tests/check_bench_page.py
+      # Same texts through both scanners, typed and typeset. Needs Node, which
+      # ubuntu runners ship; the check fails rather than skips without it.
+      - name: Web scorer flags the same text the same way
+        run: python3 tests/check_js_behaviour.py
+      - name: Skill eval parser and flag checks (offline)
+        run: python3 tests/check_skill_eval.py

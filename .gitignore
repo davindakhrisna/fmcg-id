@@ -20,3 +20,6 @@ desktop/src-tauri/gen/
 !.env.example
 *.log
 desktop/public/dashboard.json
+desktop/src-tauri/.release-config.json
+desktop/src-tauri/binaries/
+.tmp/

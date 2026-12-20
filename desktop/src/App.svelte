@@ -1,40 +1,120 @@
 <script lang="ts">
-import { onMount } from "svelte";
+import { onMount, tick } from "svelte";
+import AnalysisBoard from "./lib/AnalysisBoard.svelte";
+import DemandBoard from "./lib/DemandBoard.svelte";
 import {
+	bootstrapLocalData,
+	disconnectCloudWorker,
+	downloadModel,
 	fetchCloudStatus,
+	fetchModelDownloadStatus,
 	isTauriRuntime,
 	loadAppInfo,
 	loadDashboard,
+	provisionCloudWorker,
 	pushSnapshotToCloud,
+	redeployCloudWorker,
 	runForecastSidecar,
+	saveExportFile,
 } from "./lib/backend";
 import { cloudStateLabel, computeCloudState } from "./lib/cloud";
 import { buildBundles, type SeriesBundle, summarizeSeries } from "./lib/data";
+import {
+	buildSeriesForecastCsv,
+	buildSeriesObservationsCsv,
+	type CsvDelimiter,
+	exportFilename,
+} from "./lib/export";
 import ForecastCard from "./lib/ForecastCard.svelte";
 import {
+	deltaDirection,
 	formatDate,
 	formatPctChange,
 	formatValue,
+	formatValueWithUnit,
 	frequencyLabel,
 	LENS_META,
 } from "./lib/format";
+import {
+	applyLocale,
+	categoryLabel,
+	detectInitialLocale,
+	type Locale,
+	seriesTitle,
+	sourceLabel,
+	t as translate,
+} from "./lib/i18n";
 import PriceChart from "./lib/PriceChart.svelte";
 import SeriesList from "./lib/SeriesList.svelte";
+import SettingsPage from "./lib/SettingsPage.svelte";
 import SyncCard from "./lib/SyncCard.svelte";
-import type { AppInfo, CloudStatus, Dashboard, Lens } from "./lib/types";
+import type {
+	AppInfo,
+	CloudSetupResult,
+	CloudStatus,
+	Dashboard,
+	Lens,
+} from "./lib/types";
 
 const LENS_ORDER: Lens[] = ["A", "B", "C"];
+type AppView = "terminal" | "demand" | "analysis" | "settings";
 
+let locale = $state<Locale>(detectInitialLocale());
 let dashboard = $state<Dashboard | null>(null);
 let loading = $state(true);
+let preparing = $state(false);
 let loadError = $state<string | null>(null);
 let appInfo = $state<AppInfo | null>(null);
 let cloud = $state<CloudStatus | null>(null);
+let cloudSetupResult = $state<CloudSetupResult | null>(null);
+let activeView = $state<AppView>("terminal");
 let activeLens = $state<Lens>("A");
 let selectedId = $state<string>(LENS_META.A.defaultSeries);
-let busy = $state<"forecast" | "push" | null>(null);
+let busy = $state<"forecast" | "push" | "model" | "cloud" | null>(null);
 let notice = $state<string | null>(null);
 let actionError = $state<string | null>(null);
+let seriesExportBusy = $state<"observations" | "forecast" | null>(null);
+let seriesExportNote = $state<string | null>(null);
+let seriesExportError = $state<string | null>(null);
+let csvDelimiter = $state<CsvDelimiter>(loadCsvDelimiter());
+let modelProgress = $state<{ bytes: number; total: number } | null>(null);
+
+function loadCsvDelimiter(): CsvDelimiter {
+	if (typeof window === "undefined") return ",";
+	try {
+		return window.localStorage.getItem("open-fmcg.csv-delimiter") === ";"
+			? ";"
+			: ",";
+	} catch {
+		return ",";
+	}
+}
+
+function setCsvDelimiter(value: CsvDelimiter) {
+	csvDelimiter = value;
+	try {
+		window.localStorage.setItem("open-fmcg.csv-delimiter", value);
+	} catch {
+		return;
+	}
+}
+
+function tr(key: string, vars?: Record<string, string | number>): string {
+	return translate(locale, key, vars);
+}
+
+function toggleLocale() {
+	locale = locale === "id" ? "en" : "id";
+	applyLocale(locale);
+}
+
+function setView(view: AppView) {
+	activeView = view;
+	notice = null;
+	actionError = null;
+	seriesExportNote = null;
+	seriesExportError = null;
+}
 
 let bundles = $derived(
 	dashboard ? buildBundles(dashboard) : new Map<string, SeriesBundle>(),
@@ -46,7 +126,7 @@ let lensSeries = $derived(
 );
 let selectedBundle = $derived(bundles.get(selectedId) ?? null);
 let selectedSummary = $derived(
-	selectedBundle ? summarizeSeries(selectedBundle) : null,
+	selectedBundle ? summarizeSeries(selectedBundle, locale) : null,
 );
 let lensCounts = $derived.by(() => {
 	const counts: Record<Lens, number> = { A: 0, B: 0, C: 0 };
@@ -72,30 +152,95 @@ let localUpdatedAt = $derived.by(() => {
 	return latest || null;
 });
 let cloudState = $derived(computeCloudState(cloud, localUpdatedAt));
-let cloudLabel = $derived(cloudStateLabel(cloudState));
+let cloudUnconfigured = $derived(
+	(!appInfo && cloudState === "offline") ||
+		Boolean(appInfo && !appInfo.cloud_configured),
+);
+let cloudLabel = $derived(
+	cloudUnconfigured
+		? tr("settings.notConfigured")
+		: cloudStateLabel(cloudState, locale),
+);
 
 function messageOf(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
+async function focusTerminalHeading() {
+	await tick();
+	requestAnimationFrame(() => {
+		const heading = document.querySelector<HTMLElement>(".chart-title-block h1");
+		heading?.focus();
+	});
+}
+
 function selectLens(lens: Lens) {
+	const fromOtherView = activeView !== "terminal";
+	activeView = "terminal";
 	activeLens = lens;
+	seriesExportNote = null;
+	seriesExportError = null;
 	const current = dashboard?.series.find((item) => item.id === selectedId);
-	if (current?.lens === lens) return;
-	const candidates =
-		dashboard?.series.filter((item) => item.lens === lens) ?? [];
-	const preferred = LENS_META[lens].defaultSeries;
-	selectedId = candidates.some((item) => item.id === preferred)
-		? preferred
-		: (candidates[0]?.id ?? "");
+	if (current?.lens !== lens) {
+		const candidates =
+			dashboard?.series.filter((item) => item.lens === lens) ?? [];
+		const preferred = LENS_META[lens].defaultSeries;
+		selectedId = candidates.some((item) => item.id === preferred)
+			? preferred
+			: (candidates[0]?.id ?? "");
+	}
 	notice = null;
 	actionError = null;
+	if (fromOtherView) void focusTerminalHeading();
 }
 
 function selectSeries(id: string) {
 	selectedId = id;
 	notice = null;
 	actionError = null;
+	seriesExportNote = null;
+	seriesExportError = null;
+}
+
+function openSeriesFromAnalysis(id: string) {
+	const meta = dashboard?.series.find((item) => item.id === id);
+	if (!meta) return;
+	activeView = "terminal";
+	activeLens = meta.lens;
+	selectedId = id;
+	notice = null;
+	actionError = null;
+	seriesExportNote = null;
+	seriesExportError = null;
+	void focusTerminalHeading();
+}
+
+async function handleSeriesExport(kind: "observations" | "forecast") {
+	if (!selectedBundle || seriesExportBusy) return;
+	const targetId = selectedBundle.meta.id;
+	seriesExportBusy = kind;
+	seriesExportNote = null;
+	seriesExportError = null;
+	try {
+		const stamp = new Date();
+		const content =
+			kind === "observations"
+				? buildSeriesObservationsCsv(selectedBundle, csvDelimiter)
+				: buildSeriesForecastCsv(selectedBundle, csvDelimiter);
+		const filename = exportFilename(kind, targetId, stamp);
+		const path = await saveExportFile(filename, content);
+		if (selectedId === targetId) {
+			seriesExportNote = tr("export.seriesDone", { path });
+		}
+	} catch (error) {
+		if (selectedId === targetId) {
+			seriesExportError = tr("export.seriesFailed", {
+				message: messageOf(error),
+			});
+		}
+	} finally {
+		seriesExportBusy = null;
+	}
 }
 
 let cloudRequestId = 0;
@@ -109,8 +254,22 @@ async function refreshCloud() {
 
 async function bootstrap() {
 	loading = true;
+	preparing = false;
 	loadError = null;
 	try {
+		if (isTauriRuntime) {
+			try {
+				appInfo = await loadAppInfo();
+			} catch {
+				appInfo = null;
+			}
+			if (appInfo && !appInfo.db_present) {
+				preparing = true;
+				await bootstrapLocalData();
+				preparing = false;
+				appInfo = await loadAppInfo();
+			}
+		}
 		dashboard = await loadDashboard();
 		if (!dashboard.series.some((item) => item.id === selectedId)) {
 			const first = dashboard.series[0];
@@ -119,28 +278,27 @@ async function bootstrap() {
 				selectedId = first.id;
 			}
 		}
-		if (isTauriRuntime) {
-			try {
-				appInfo = await loadAppInfo();
-			} catch {
-				appInfo = null;
-			}
-		}
 	} catch (error) {
 		loadError = messageOf(error);
 	} finally {
+		preparing = false;
 		loading = false;
 	}
 	void refreshCloud();
 }
 
 onMount(() => {
+	applyLocale(locale);
 	void bootstrap();
 	const timer = window.setInterval(() => {
 		void refreshCloud();
 	}, 30_000);
 	return () => window.clearInterval(timer);
 });
+
+function formatCount(value: number): string {
+	return value.toLocaleString(locale === "en" ? "en-US" : "id-ID");
+}
 
 async function handleRunForecast() {
 	if (busy) return;
@@ -153,14 +311,49 @@ async function handleRunForecast() {
 		const skippedCount = result.skipped?.length ?? 0;
 		const skippedNote =
 			skippedCount > 0
-				? ` · ${skippedCount} seri dilewati (<128 observasi)`
+				? tr("forecast.doneSkipped", { count: skippedCount })
 				: "";
-		notice = `Forecast selesai: ${result.series} seri, ${result.points} titik proyeksi${skippedNote}.`;
+		notice = tr("forecast.done", {
+			series: result.series,
+			points: result.points,
+			skipped: skippedNote,
+		});
 	} catch (error) {
 		actionError = messageOf(error);
 	} finally {
 		busy = null;
 		void refreshCloud();
+	}
+}
+
+async function handleDownloadModel() {
+	if (busy) return;
+	busy = "model";
+	notice = null;
+	actionError = null;
+	modelProgress = null;
+	const pollProgress = async () => {
+		try {
+			const status = await fetchModelDownloadStatus();
+			if (status) {
+				modelProgress = { bytes: status.bytes, total: status.total };
+			}
+		} catch {
+			modelProgress = null;
+		}
+	};
+	void pollProgress();
+	const timer = window.setInterval(() => void pollProgress(), 800);
+	try {
+		await downloadModel();
+		appInfo = await loadAppInfo();
+		notice = tr("model.done");
+	} catch (error) {
+		actionError = messageOf(error);
+	} finally {
+		window.clearInterval(timer);
+		modelProgress = null;
+		busy = null;
 	}
 }
 
@@ -171,7 +364,85 @@ async function handlePush() {
 	actionError = null;
 	try {
 		const result = await pushSnapshotToCloud();
-		notice = `Snapshot terkirim: ${result.series} seri, ${result.observations.toLocaleString("id-ID")} observasi, ${result.forecasts.toLocaleString("id-ID")} forecast.`;
+		notice = tr("push.done", {
+			series: result.series,
+			observations: formatCount(result.observations),
+			forecasts: formatCount(result.forecasts),
+		});
+	} catch (error) {
+		actionError = messageOf(error);
+	} finally {
+		busy = null;
+		void refreshCloud();
+	}
+}
+
+async function handleSetupCloud(
+	apiToken: string,
+	accountId: string,
+	subdomain: string,
+) {
+	if (busy) return;
+	busy = "cloud";
+	notice = null;
+	actionError = null;
+	try {
+		const result = await provisionCloudWorker(apiToken, accountId, subdomain);
+		cloudSetupResult = result;
+		appInfo = await loadAppInfo();
+		const pushDelays = [2000, 4000, 8000, 16000, 30000];
+		let pushed = false;
+		for (let attempt = 0; attempt <= pushDelays.length; attempt += 1) {
+			try {
+				await pushSnapshotToCloud();
+				pushed = true;
+				break;
+			} catch {
+				const delay = pushDelays[attempt];
+				if (delay !== undefined) {
+					await new Promise((resolve) => window.setTimeout(resolve, delay));
+				}
+			}
+		}
+		notice = tr(pushed ? "cloud.setupDone" : "cloud.setupDonePushPending", {
+			url: result.sync_url,
+		});
+	} catch (error) {
+		actionError = messageOf(error);
+	} finally {
+		busy = null;
+		void refreshCloud();
+	}
+}
+
+async function handleRedeployCloud() {
+	if (busy) return;
+	busy = "cloud";
+	notice = null;
+	actionError = null;
+	try {
+		const result = await redeployCloudWorker();
+		cloudSetupResult = result;
+		appInfo = await loadAppInfo();
+		notice = tr("settings.deployDone");
+	} catch (error) {
+		actionError = messageOf(error);
+	} finally {
+		busy = null;
+		void refreshCloud();
+	}
+}
+
+async function handleDisconnectCloud() {
+	if (busy) return;
+	busy = "cloud";
+	notice = null;
+	actionError = null;
+	try {
+		await disconnectCloudWorker();
+		cloudSetupResult = null;
+		appInfo = await loadAppInfo();
+		notice = tr("settings.disconnected");
 	} catch (error) {
 		actionError = messageOf(error);
 	} finally {
@@ -181,136 +452,278 @@ async function handlePush() {
 }
 </script>
 
-<div class="app" style:--accent={lensMeta.accent}>
+<div class="app">
 	<header class="topbar">
 		<div class="brand">
 			<svg class="brand-mark" viewBox="0 0 512 512" aria-hidden="true">
-				<rect width="512" height="512" rx="112" fill="#131d18" />
-				<rect x="92" y="372" width="328" height="14" rx="7" fill="#26362e" />
-				<rect x="120" y="300" width="44" height="72" rx="10" fill="#f1ecdd" opacity="0.35" />
-				<rect x="192" y="264" width="44" height="108" rx="10" fill="#f1ecdd" opacity="0.55" />
-				<rect x="264" y="280" width="44" height="92" rx="10" fill="#f1ecdd" opacity="0.75" />
-				<rect x="336" y="196" width="44" height="176" rx="10" fill="#b8f24a" />
-				<path
-					d="M132 224 L214 184 L286 210 L364 128"
+				<rect width="512" height="512" fill="#000000" />
+				<rect
+					x="28"
+					y="28"
+					width="456"
+					height="456"
 					fill="none"
-					stroke="#ff6b4a"
+					stroke="#262626"
 					stroke-width="24"
-					stroke-linecap="round"
-					stroke-linejoin="round"
 				/>
-				<circle cx="364" cy="128" r="22" fill="#ff6b4a" />
+				<path d="M164 112H372V172H236V232H348V292H236V400H164V112Z" fill="#ffb000" />
 			</svg>
 			<div class="brand-text">
-				<span class="brand-name">FMCG<span class="slash">/</span>ID</span>
-				<span class="brand-sub">Lensa pasar Indonesia</span>
+				<span class="brand-name">Open FMCG</span>
+				<span class="brand-sub">{tr("brand.sub")}</span>
 			</div>
 		</div>
 
-		<nav class="lens-tabs" aria-label="Pilih lensa data">
-			{#each lensTabs as tab (tab.code)}
-				<button
-					type="button"
-					class={["lens-tab", { active: activeLens === tab.code }]}
-					style:--tab-accent={tab.accent}
-					aria-pressed={activeLens === tab.code}
-					onclick={() => selectLens(tab.code)}
-				>
-					<span class="lens-code">{tab.code}</span>
-					<span class="lens-copy">
-						<strong>{tab.short}</strong>
-						<small>{lensCounts[tab.code]} seri</small>
-					</span>
-				</button>
-			{/each}
+		<nav class="view-nav" aria-label={tr("nav.views")}>
+			<button
+				type="button"
+				class={["view-tab", { active: activeView === "terminal" }]}
+				aria-current={activeView === "terminal" ? "page" : undefined}
+				onclick={() => setView("terminal")}
+			>
+				{tr("nav.workspace")}
+			</button>
+			<button
+				type="button"
+				class={["view-tab", { active: activeView === "demand" }]}
+				aria-current={activeView === "demand" ? "page" : undefined}
+				onclick={() => setView("demand")}
+			>
+				{tr("nav.demand")}
+			</button>
+			<button
+				type="button"
+				class={["view-tab", { active: activeView === "analysis" }]}
+				aria-current={activeView === "analysis" ? "page" : undefined}
+				onclick={() => setView("analysis")}
+			>
+				{tr("nav.analysis")}
+			</button>
+			<button
+				type="button"
+				class={["view-tab", { active: activeView === "settings" }]}
+				aria-current={activeView === "settings" ? "page" : undefined}
+				onclick={() => setView("settings")}
+			>
+				{tr("nav.settings")}
+			</button>
 		</nav>
 
 		<div class="top-status">
 			<div class="as-of">
-				<span class="as-of-label">Data per</span>
+				<span class="as-of-label">{tr("common.dataAsOf")}</span>
 				<span class="as-of-value">
-					{latestObsDate ? formatDate(latestObsDate, "full") : "—"}
+					{latestObsDate ? formatDate(latestObsDate, "full", locale) : "-"}
 				</span>
 			</div>
-			<div class={["cloud-pill", cloudState]}>
-				<span class="dot"></span>
+			<button
+				type="button"
+				class="lang-toggle mono"
+				aria-label={tr("language.toggle")}
+				title={tr("language.toggle")}
+				onclick={toggleLocale}
+			>
+				{locale === "id" ? "ID" : "EN"}
+			</button>
+			<div
+				class={[
+					"cloud-status",
+					cloudState,
+					{ unconfigured: cloudUnconfigured },
+				]}
+			>
 				<span>{cloudLabel}</span>
 			</div>
 		</div>
 	</header>
 
-	<main class="workspace">
-		{#if loading}
+	<main
+		class={[
+			"workspace",
+			{
+				analysis: activeView === "analysis",
+				demand: activeView === "demand",
+				settings: activeView === "settings",
+			},
+		]}
+	>
+		{#if activeView === "settings"}
+			<SettingsPage
+				{locale}
+				{appInfo}
+				{cloud}
+				{cloudState}
+				{busy}
+				{notice}
+				error={actionError}
+				isTauri={isTauriRuntime}
+				{modelProgress}
+				{cloudSetupResult}
+				onSetupCloud={handleSetupCloud}
+				onRedeploy={handleRedeployCloud}
+				onDisconnect={handleDisconnectCloud}
+				onPush={handlePush}
+				onDownloadModel={handleDownloadModel}
+			/>
+		{:else if loading}
 			<div class="center-state">
 				<div class="loader"></div>
-				<p>Memuat snapshot DuckDB lokal…</p>
+				<p>{preparing ? tr("loading.seeding") : tr("loading.dashboard")}</p>
 			</div>
 		{:else if loadError}
 			<div class="center-state error-state">
-				<p class="state-title">Data lokal belum bisa dibaca</p>
+				<p class="state-title">{tr("error.loadTitle")}</p>
 				<p class="state-detail">{loadError}</p>
 				<p class="state-hint">
-					Jalankan <span class="mono">uv run --project sidecar fmcg-seed</span> lalu
-					<span class="mono">uv run --project sidecar fmcg-forecast</span>, kemudian coba
-					lagi.
+					{isTauriRuntime ? tr("error.loadHint") : tr("error.webHint")}
 				</p>
-				<button type="button" class="retry-btn" onclick={() => void bootstrap()}>
-					Coba lagi
+				<button type="button" class="btn primary" onclick={() => void bootstrap()}>
+					{tr("common.retry")}
 				</button>
 			</div>
-		{:else if dashboard && lensSeries.length > 0}
-			<aside class="rail" aria-label="Daftar seri">
+		{:else if activeView === "demand" && dashboard}
+			<div class="analysis-stage">
+				<DemandBoard
+					{dashboard}
+					{bundles}
+					{locale}
+					onSelectSeries={openSeriesFromAnalysis}
+				/>
+			</div>
+		{:else if activeView === "analysis" && dashboard}
+			<div class="analysis-stage">
+				<AnalysisBoard
+					{dashboard}
+					{bundles}
+					{locale}
+					delimiter={csvDelimiter}
+					onDelimiterChange={setCsvDelimiter}
+					onSelectSeries={openSeriesFromAnalysis}
+					onSelectLens={selectLens}
+				/>
+			</div>
+		{:else if dashboard}
+			<aside class="rail" aria-label={tr("nav.seriesList")}>
+				<nav class="lens-nav" aria-label={tr("nav.lens")}>
+					{#each lensTabs as tab (tab.code)}
+						<button
+							type="button"
+							class={["lens-tab", { active: activeLens === tab.code }]}
+							aria-pressed={activeLens === tab.code}
+							onclick={() => selectLens(tab.code)}
+						>
+							<span class="lens-code mono">{tab.code}</span>
+							<span class="lens-name">{tr(`lens.${tab.code}.short`)}</span>
+							<span class="lens-count mono">
+								{tr("common.series", { count: lensCounts[tab.code] })}
+							</span>
+						</button>
+					{/each}
+				</nav>
 				<SeriesList
 					series={lensSeries}
 					{bundles}
 					{selectedId}
 					accent={lensMeta.accent}
+					{locale}
 					onSelect={selectSeries}
 				/>
 			</aside>
 
 			<section class="stage">
-				{#if selectedBundle && selectedSummary?.last}
-					<article class="chart-card">
+				{#if lensSeries.length === 0}
+					<div class="center-state">
+						<p>{tr("chart.noSeries")}</p>
+					</div>
+				{:else if selectedBundle}
+					<article class="chart-sheet">
 						<header class="chart-head">
 							<div class="chart-title-block">
-								<div class="chart-tags">
-									<span class="tag accent">{lensMeta.description}</span>
-									<span class="tag">{selectedBundle.meta.category}</span>
-									<span class="tag mono"
-										>{frequencyLabel(selectedBundle.meta.frequency)}</span
-									>
-								</div>
-								<h1>{selectedBundle.meta.title}</h1>
+								<p class="series-context mono">
+									<span class="lens-code">{activeLens}</span>
+									<span class="sep">|</span>
+									<span>{tr(`lens.${activeLens}.short`)}</span>
+									<span class="sep">|</span>
+									<span>{categoryLabel(selectedBundle.meta.category, locale)}</span>
+									<span class="sep">|</span>
+									<span>{frequencyLabel(selectedBundle.meta.frequency, locale)}</span>
+								</p>
+								<h1 tabindex="-1">{seriesTitle(selectedBundle.meta.title, locale)}</h1>
 								<p class="source">
-									{selectedBundle.meta.source} · satuan {selectedBundle.meta.unit}
+									{sourceLabel(selectedBundle.meta.source, locale)} | {selectedBundle.meta.unit}
 								</p>
 							</div>
 							<div class="quote">
 								<div class="quote-value">
-									{formatValue(
-										selectedSummary.last.value,
-										selectedBundle.meta.unit,
-									)}
+									{#if selectedSummary?.last}
+										{formatValueWithUnit(
+											selectedSummary.last.value,
+											selectedBundle.meta.unit,
+											locale,
+										)}
+									{:else}
+										-
+									{/if}
 								</div>
 								<div class="quote-meta">
-									<span
-										class={[
-											"delta",
-											{
-												up: (selectedSummary.changePct ?? 0) > 0,
-												down: (selectedSummary.changePct ?? 0) < 0,
-											},
-										]}
-									>
-										{selectedSummary.changePct === null
-											? "—"
-											: formatPctChange(selectedSummary.changePct)}
-									</span>
-									<span>{selectedSummary.changeLabel}</span>
-									<span class="dot-sep">·</span>
-									<span>per {formatDate(selectedSummary.last.ts, "full")}</span>
+									{#if selectedSummary?.last}
+										<span class={["delta", deltaDirection(selectedSummary.changePct)]}>
+											{selectedSummary.changePct === null
+												? "-"
+												: formatPctChange(selectedSummary.changePct, locale)}
+										</span>
+										<span>{selectedSummary.changeLabel}</span>
+										<span class="sep">|</span>
+										<span>{tr("common.perDate", { date: formatDate(selectedSummary.last.ts, "full", locale) })}</span>
+									{:else}
+										<span>-</span>
+									{/if}
 								</div>
+								<div class="quote-export">
+									<button
+										type="button"
+										class="mini-btn"
+										disabled={seriesExportBusy !== null || selectedBundle.observations.length === 0}
+										onclick={() => void handleSeriesExport("observations")}
+									>
+										{seriesExportBusy === "observations"
+											? tr("export.working")
+											: tr("export.seriesObservations")}
+									</button>
+									<button
+										type="button"
+										class="mini-btn"
+										disabled={seriesExportBusy !== null || selectedBundle.forecast.length === 0}
+										title={selectedBundle.forecast.length === 0
+											? tr("forecast.empty")
+											: undefined}
+										onclick={() => void handleSeriesExport("forecast")}
+									>
+										{seriesExportBusy === "forecast"
+											? tr("export.working")
+											: tr("export.seriesForecast")}
+									</button>
+									<select
+										class="delimiter-mini mono"
+										value={csvDelimiter}
+										aria-label={tr("export.delimiter")}
+										title={tr("export.delimiter")}
+										onchange={(event) =>
+											setCsvDelimiter(
+												(event.currentTarget as HTMLSelectElement)
+													.value as CsvDelimiter,
+											)}
+									>
+										<option value=",">,</option>
+										<option value=";">;</option>
+									</select>
+								</div>
+								{#if seriesExportNote}
+									<p class="export-note" role="status">{seriesExportNote}</p>
+								{/if}
+								{#if seriesExportError}
+									<p class="export-note error" role="alert">{seriesExportError}</p>
+								{/if}
 							</div>
 						</header>
 
@@ -318,48 +731,66 @@ async function handlePush() {
 							bundle={selectedBundle}
 							events={dashboard.events}
 							accent={lensMeta.accent}
+							{locale}
 						/>
-						<p class="sr-only">
-							Seri {selectedBundle.meta.title}, frekuensi
-							{frequencyLabel(selectedBundle.meta.frequency)}. Observasi terakhir
-							{formatDate(selectedSummary.last.ts, "full")}:
-							{formatValue(selectedSummary.last.value, selectedBundle.meta.unit)},
-							perubahan {selectedSummary.changeLabel}:
-							{selectedSummary.changePct === null
-								? "tidak tersedia"
-								: formatPctChange(selectedSummary.changePct)}. Proyeksi tersimpan:
-							{selectedBundle.forecast.length} titik.
-						</p>
+						{#if selectedSummary?.last}
+							<p class="sr-only">
+								{tr("chart.srSummary", {
+									title: seriesTitle(selectedBundle.meta.title, locale),
+									frequency: frequencyLabel(selectedBundle.meta.frequency, locale),
+									date: formatDate(selectedSummary.last.ts, "full", locale),
+									value: formatValue(
+										selectedSummary.last.value,
+										selectedBundle.meta.unit,
+										locale,
+									),
+									label: selectedSummary.changeLabel,
+									change:
+										selectedSummary.changePct === null
+											? tr("chart.unavailable")
+											: formatPctChange(selectedSummary.changePct, locale),
+									count: selectedBundle.forecast.length,
+								})}
+							</p>
+						{/if}
 					</article>
 
 					<div class="lower">
-						<ForecastCard
-							bundle={selectedBundle}
-							events={dashboard.events}
-							accent={lensMeta.accent}
-						/>
-						<SyncCard
-							{dashboard}
-							{appInfo}
-							{cloud}
-							{cloudState}
-							isTauri={isTauriRuntime}
-							{busy}
-							{notice}
-							error={actionError}
-							onRunForecast={handleRunForecast}
-							onPush={handlePush}
-						/>
+						<div class="lower-panel">
+							<ForecastCard
+								bundle={selectedBundle}
+								events={dashboard.events}
+								{locale}
+							/>
+						</div>
+						<div class="lower-panel">
+							<SyncCard
+								{dashboard}
+								{appInfo}
+								{cloud}
+								{cloudState}
+								{cloudUnconfigured}
+								isTauri={isTauriRuntime}
+								{busy}
+								{locale}
+								{notice}
+								error={actionError}
+								onRunForecast={handleRunForecast}
+								onDownloadModel={handleDownloadModel}
+								onOpenSettings={() => setView("settings")}
+								onPush={handlePush}
+							/>
+						</div>
 					</div>
 				{:else}
 					<div class="center-state">
-						<p>Pilih seri di panel kiri untuk melihat grafik.</p>
+						<p>{tr("chart.selectSeries")}</p>
 					</div>
 				{/if}
 			</section>
 		{:else}
 			<div class="center-state">
-				<p>Belum ada seri pada lensa ini.</p>
+				<p>{tr("chart.noSeries")}</p>
 			</div>
 		{/if}
 	</main>
@@ -367,152 +798,111 @@ async function handlePush() {
 
 <style>
 	.app {
-		height: 100vh;
+		height: 100dvh;
 		display: flex;
 		flex-direction: column;
 		overflow: hidden;
+		background: var(--ink);
 	}
 
 	.topbar {
 		flex: none;
-		min-height: 70px;
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-		align-items: center;
-		gap: 18px;
-		padding: 10px 22px;
+		min-height: 54px;
+		display: flex;
+		align-items: stretch;
+		padding: 0 20px;
 		border-bottom: 1px solid var(--line);
-		background: rgba(11, 18, 16, 0.78);
-		backdrop-filter: blur(12px);
+		background: var(--ink);
+		position: relative;
+		z-index: 2;
 	}
 
 	.brand {
+		flex: none;
 		display: flex;
 		align-items: center;
 		gap: 10px;
+		padding-right: 20px;
 		min-width: 0;
 	}
 
 	.brand-mark {
-		width: 34px;
-		height: 34px;
+		width: 26px;
+		height: 26px;
 		flex: none;
+		display: block;
 	}
 
 	.brand-text {
 		display: flex;
 		flex-direction: column;
-		line-height: 1.1;
+		line-height: 1.05;
 		min-width: 0;
 	}
 
 	.brand-name {
 		font-family: var(--display);
-		font-size: 21px;
+		font-size: 18px;
 		font-weight: 700;
-		letter-spacing: -0.035em;
-		color: var(--paper);
+		letter-spacing: -0.025em;
+		color: var(--text);
 		white-space: nowrap;
-	}
-
-	.brand-name .slash {
-		color: var(--pandan);
-		margin: 0 1px;
 	}
 
 	.brand-sub {
-		margin-top: 2px;
-		font-size: 10.5px;
-		color: var(--muted-2);
-		white-space: nowrap;
-	}
-
-	.lens-tabs {
-		display: flex;
-		gap: 4px;
-		padding: 4px;
-		border-radius: 13px;
-		border: 1px solid var(--line);
-		background: rgba(13, 20, 17, 0.7);
-	}
-
-	.lens-tab {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 7px 11px 7px 8px;
-		border: 1px solid transparent;
-		border-radius: 9px;
-		background: transparent;
-		text-align: left;
-		transition:
-			background-color 150ms ease,
-			border-color 150ms ease;
-	}
-
-	.lens-tab:hover {
-		background: rgba(241, 236, 221, 0.04);
-	}
-
-	.lens-tab.active {
-		background: color-mix(in srgb, var(--tab-accent) 11%, transparent);
-		border-color: color-mix(in srgb, var(--tab-accent) 35%, transparent);
-	}
-
-	.lens-tab:focus-visible {
-		outline: 2px solid var(--tab-accent);
-		outline-offset: 1px;
-	}
-
-	.lens-code {
-		width: 24px;
-		height: 24px;
-		flex: none;
-		display: grid;
-		place-items: center;
-		border-radius: 7px;
-		border: 1px solid var(--line);
-		background: rgba(11, 18, 16, 0.6);
+		margin-top: 3px;
 		font-family: var(--mono);
 		font-size: 11px;
-		font-weight: 500;
 		color: var(--muted);
+		white-space: nowrap;
 	}
 
-	.lens-tab.active .lens-code {
-		border-color: color-mix(in srgb, var(--tab-accent) 45%, transparent);
-		background: color-mix(in srgb, var(--tab-accent) 18%, transparent);
-		color: var(--tab-accent);
-	}
-
-	.lens-copy {
+	.view-nav {
+		flex: none;
 		display: flex;
-		flex-direction: column;
-		line-height: 1.2;
+		align-items: stretch;
+		height: 54px;
 	}
 
-	.lens-copy strong {
-		font-size: 12.5px;
+	.view-tab {
+		position: relative;
+		display: inline-flex;
+		align-items: center;
+		padding: 0 14px;
+		border: 0;
+		border-radius: 0;
+		background: transparent;
+		color: var(--muted);
+		font-family: var(--sans);
+		font-size: 13px;
+		font-weight: 500;
+		transition: color 120ms ease;
+	}
+
+	.view-tab:hover {
+		color: var(--text);
+	}
+
+	.view-tab.active {
+		color: var(--text);
 		font-weight: 600;
-		color: var(--paper-dim);
-		white-space: nowrap;
 	}
 
-	.lens-tab.active .lens-copy strong {
-		color: var(--paper);
-	}
-
-	.lens-copy small {
-		font-size: 10px;
-		color: var(--muted-2);
-		white-space: nowrap;
+	.view-tab.active::after {
+		content: "";
+		position: absolute;
+		left: 14px;
+		right: 14px;
+		bottom: 0;
+		height: 2px;
+		background: var(--amber);
 	}
 
 	.top-status {
-		justify-self: end;
+		margin-left: auto;
 		display: flex;
 		align-items: center;
-		gap: 12px;
+		gap: 14px;
 		min-width: 0;
 	}
 
@@ -521,201 +911,363 @@ async function handlePush() {
 		flex-direction: column;
 		align-items: flex-end;
 		line-height: 1.2;
+		font-family: var(--mono);
 	}
 
 	.as-of-label {
-		font-size: 9.5px;
-		color: var(--muted-2);
+		font-size: 11px;
+		color: var(--muted);
 	}
 
 	.as-of-value {
-		font-family: var(--mono);
-		font-size: 10.5px;
-		color: var(--paper-dim);
+		font-size: 11px;
+		color: var(--text);
 		white-space: nowrap;
 	}
 
-	.cloud-pill {
+	.lang-toggle {
+		min-width: 34px;
+		height: 30px;
+		padding: 0 8px;
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius-control);
+		background: transparent;
+		color: var(--text);
+		font-family: var(--mono);
+		font-size: 11px;
+		line-height: 1;
+		transition:
+			background-color 120ms ease,
+			border-color 120ms ease;
+	}
+
+	.lang-toggle:hover {
+		border-color: #555555;
+		background: var(--hover);
+	}
+
+	.cloud-status {
 		display: inline-flex;
 		align-items: center;
-		gap: 6px;
-		padding: 6px 10px;
-		border-radius: 999px;
+		min-height: 30px;
+		padding: 0 9px;
 		border: 1px solid var(--line);
-		font-size: 10.5px;
+		border-radius: var(--radius-control);
+		background: transparent;
+		font-family: var(--mono);
+		font-size: 11px;
+		line-height: 1;
 		color: var(--muted);
 		white-space: nowrap;
-		background: rgba(13, 20, 17, 0.55);
 	}
 
-	.cloud-pill .dot {
-		width: 6px;
-		height: 6px;
-		border-radius: 50%;
-		background: var(--muted-2);
+	.cloud-status.online {
+		border-color: rgba(255, 176, 0, 0.55);
+		color: var(--amber);
 	}
 
-	.cloud-pill.online {
-		color: var(--pandan);
-		border-color: rgba(184, 242, 74, 0.3);
+	.cloud-status.offline,
+	.cloud-status.stale,
+	.cloud-status.idle {
+		border-color: rgba(255, 107, 0, 0.55);
+		color: var(--orange);
 	}
 
-	.cloud-pill.online .dot {
-		background: var(--pandan);
-		box-shadow: 0 0 0 3px rgba(184, 242, 74, 0.14);
-	}
-
-	.cloud-pill.offline,
-	.cloud-pill.stale {
-		color: var(--kunyit);
-		border-color: rgba(242, 181, 68, 0.28);
-	}
-
-	.cloud-pill.offline .dot,
-	.cloud-pill.stale .dot {
-		background: var(--kunyit);
+	.cloud-status.unconfigured {
+		border-color: var(--line);
+		color: var(--muted);
 	}
 
 	.workspace {
 		flex: 1;
 		min-height: 0;
 		display: grid;
-		grid-template-columns: 312px minmax(0, 1fr);
+		grid-template-columns: 288px minmax(0, 1fr);
+		background: var(--ink);
+	}
+
+	.workspace.analysis,
+	.workspace.demand,
+	.workspace.settings {
+		display: block;
+		overflow-y: auto;
 	}
 
 	.rail {
 		min-height: 0;
-		overflow-y: auto;
-		padding: 16px 11px 24px;
+		display: flex;
+		flex-direction: column;
 		border-right: 1px solid var(--line);
+		background: var(--surface);
+		overflow-y: auto;
+	}
+
+	.lens-nav {
+		flex: none;
+		display: flex;
+		flex-direction: column;
+		border-bottom: 1px solid var(--line);
+	}
+
+	.lens-tab {
+		display: grid;
+		grid-template-columns: 16px minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 10px;
+		min-height: 40px;
+		padding: 0 14px 0 12px;
+		border: 0;
+		border-left: 2px solid transparent;
+		border-top: 1px solid transparent;
+		border-radius: 0;
+		background: transparent;
+		color: var(--muted);
+		text-align: left;
+		font-family: var(--sans);
+		font-size: 12.5px;
+		font-weight: 500;
+		transition:
+			background-color 120ms ease,
+			border-color 120ms ease,
+			color 120ms ease;
+	}
+
+	.lens-tab + .lens-tab {
+		border-top-color: var(--line-soft);
+	}
+
+	.lens-tab:hover {
+		background: var(--hover);
+		color: var(--text);
+	}
+
+	.lens-tab:focus-visible {
+		outline-offset: -2px;
+	}
+
+	.lens-tab.active {
+		border-left-color: var(--amber);
+		background: var(--amber-tint);
+		color: var(--amber);
+	}
+
+	.lens-code {
+		font-family: var(--mono);
+		font-size: 11px;
+		color: var(--muted);
+	}
+
+	.lens-tab.active .lens-code {
+		color: var(--amber);
+	}
+
+	.lens-name {
+		overflow-wrap: anywhere;
+	}
+
+	.lens-count {
+		font-family: var(--mono);
+		font-size: 11px;
+		color: var(--muted);
+		white-space: nowrap;
 	}
 
 	.stage {
 		min-width: 0;
 		min-height: 0;
 		overflow-y: auto;
-		padding: 14px 20px 14px;
-		display: flex;
-		flex-direction: column;
-		gap: 14px;
-	}
-
-	.chart-card {
-		flex: none;
-		padding: 18px 20px 10px;
-		border: 1px solid var(--line);
-		border-radius: 18px;
-		background:
-			radial-gradient(700px 220px at 88% 0%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 70%),
-			linear-gradient(180deg, #121d17 0%, #0f1814 100%);
-		animation: rise-in 360ms ease both;
+		background: var(--ink);
 	}
 
 	.chart-head {
-		display: flex;
-		align-items: flex-start;
-		justify-content: space-between;
-		gap: 20px;
-		padding-bottom: 8px;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: start;
+		gap: 16px 32px;
+		padding: 20px 24px 16px;
 	}
 
 	.chart-title-block {
 		min-width: 0;
 	}
 
-	.chart-tags {
+	.series-context {
 		display: flex;
 		flex-wrap: wrap;
+		align-items: center;
 		gap: 6px;
-		margin-bottom: 8px;
-	}
-
-	.tag {
-		padding: 2px 7px;
-		border-radius: 6px;
-		border: 1px solid var(--line);
-		background: rgba(11, 18, 16, 0.45);
-		font-size: 10px;
+		margin-bottom: 10px;
+		font-family: var(--mono);
+		font-size: 11px;
+		line-height: 1.4;
 		color: var(--muted);
-		white-space: nowrap;
 	}
 
-	.tag.accent {
-		border-color: color-mix(in srgb, var(--accent) 30%, transparent);
-		color: var(--accent);
+	.series-context .lens-code {
+		color: var(--amber);
+		font-weight: 500;
+	}
+
+	.sep {
+		color: var(--line-strong);
 	}
 
 	.chart-title-block h1 {
 		font-family: var(--display);
-		font-size: clamp(24px, 2.5vw, 32px);
+		font-size: clamp(22px, 2.1vw, 28px);
 		font-weight: 600;
-		letter-spacing: -0.03em;
-		line-height: 1.08;
-		color: var(--paper);
+		line-height: 1.12;
+		letter-spacing: -0.018em;
+		color: var(--text);
+		overflow-wrap: anywhere;
+	}
+
+	.chart-title-block h1:focus {
+		outline: 2px solid var(--amber);
+		outline-offset: 4px;
 	}
 
 	.source {
-		margin-top: 5px;
-		font-size: 11.5px;
+		margin-top: 8px;
+		font-family: var(--mono);
+		font-size: 11px;
+		line-height: 1.4;
 		color: var(--muted);
+		overflow-wrap: anywhere;
 	}
 
 	.quote {
-		flex: none;
+		display: flex;
+		flex-direction: column;
+		align-items: flex-end;
 		text-align: right;
+		min-width: 0;
 	}
 
 	.quote-value {
 		font-family: var(--mono);
-		font-size: clamp(24px, 2.4vw, 31px);
-		font-weight: 500;
-		letter-spacing: -0.045em;
-		color: var(--paper);
 		font-variant-numeric: tabular-nums;
+		font-size: clamp(28px, 2.4vw, 34px);
+		font-weight: 500;
 		line-height: 1.05;
+		letter-spacing: -0.01em;
+		color: var(--text);
+		white-space: nowrap;
 	}
 
 	.quote-meta {
-		margin-top: 6px;
 		display: flex;
-		align-items: center;
-		justify-content: flex-end;
 		flex-wrap: wrap;
-		gap: 5px;
+		justify-content: flex-end;
+		gap: 6px;
+		margin-top: 8px;
+		font-family: var(--mono);
 		font-size: 11px;
+		line-height: 1.4;
 		color: var(--muted);
 	}
 
-	.dot-sep {
-		color: var(--muted-2);
+	.quote-meta .delta {
+		font-size: 11px;
+	}
+
+	.quote-export {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: flex-end;
+		gap: 6px;
+		margin-top: 12px;
+	}
+
+	.delimiter-mini {
+		width: auto;
+		height: 30px;
+		padding: 0 22px 0 8px;
+		border-color: var(--line);
+		font-family: var(--mono);
+		font-size: 11px;
+		background-position: calc(100% - 8px) 50%;
+	}
+
+	.export-note {
+		margin-top: 6px;
+		max-width: 320px;
+		font-family: var(--mono);
+		font-size: 11px;
+		line-height: 1.4;
+		color: var(--muted);
+		overflow-wrap: anywhere;
+	}
+
+	.export-note.error {
+		padding: 0;
+		border: 0;
+		background: transparent;
+		color: var(--orange);
 	}
 
 	.lower {
 		display: grid;
-		grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
-		gap: 16px;
-		align-items: stretch;
+		grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+	}
+
+	.lower-panel {
+		min-width: 0;
+	}
+
+	.lower-panel + .lower-panel {
+		border-left: 1px solid var(--line);
+	}
+
+	.analysis-stage {
+		min-height: 100%;
 	}
 
 	.center-state {
-		grid-column: 1 / -1;
-		min-height: 60vh;
+		min-height: 360px;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
 		justify-content: center;
-		gap: 8px;
+		gap: 12px;
+		padding: 32px;
 		text-align: center;
 		color: var(--muted);
-		padding: 24px;
+		font-size: 13px;
+	}
+
+	.center-state.error-state {
+		max-width: 480px;
+		min-height: 320px;
+		margin: 0 auto;
+	}
+
+	.state-title {
+		font-family: var(--display);
+		font-size: 20px;
+		font-weight: 600;
+		color: var(--text);
+	}
+
+	.state-detail {
+		font-family: var(--mono);
+		font-size: 11.5px;
+		color: var(--orange);
+		overflow-wrap: anywhere;
+	}
+
+	.state-hint {
+		font-size: 12.5px;
+		color: var(--muted);
 	}
 
 	.loader {
-		width: 24px;
-		height: 24px;
-		border-radius: 50%;
+		width: 18px;
+		height: 18px;
 		border: 2px solid var(--line);
-		border-top-color: var(--pandan);
+		border-top-color: var(--amber);
+		border-radius: 50%;
 		animation: spin 800ms linear infinite;
 	}
 
@@ -725,68 +1277,157 @@ async function handlePush() {
 		}
 	}
 
-	.error-state {
-		max-width: 560px;
-		margin: 0 auto;
+	@media (max-width: 1200px) {
+		.lower {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		.lower-panel + .lower-panel {
+			border-left: 0;
+			border-top: 1px solid var(--line);
+		}
 	}
 
-	.state-title {
-		font-family: var(--display);
-		font-size: 20px;
-		font-weight: 600;
-		color: var(--paper);
+	@media (max-width: 900px) {
+		.chart-head {
+			padding: 16px;
+		}
 	}
 
-	.state-detail {
-		font-family: var(--mono);
-		font-size: 11.5px;
-		color: #ffb4a4;
-		word-break: break-word;
-	}
+	@media (max-width: 860px) {
+		.topbar {
+			flex-wrap: wrap;
+			padding: 0 16px;
+			min-height: 0;
+		}
 
-	.state-hint {
-		font-size: 12.5px;
-		color: var(--muted);
-		line-height: 1.55;
-	}
+		.brand {
+			order: 1;
+			padding: 9px 0;
+			padding-right: 12px;
+		}
 
-	.retry-btn {
-		margin-top: 6px;
-		padding: 8px 14px;
-		border-radius: 9px;
-		border: 0;
-		background: var(--pandan);
-		color: #112008;
-		font-weight: 600;
-		font-size: 12.5px;
-	}
+		.top-status {
+			order: 2;
+			gap: 10px;
+			padding: 9px 0;
+		}
 
-	.retry-btn:focus-visible {
-		outline: 2px solid var(--pandan);
-		outline-offset: 2px;
-	}
+		.view-nav {
+			order: 3;
+			flex-basis: 100%;
+			height: 40px;
+			border-top: 1px solid var(--line);
+		}
 
-	@media (max-width: 1240px) {
+		.view-tab {
+			min-height: 40px;
+			padding: 0;
+			margin-right: 20px;
+		}
+
+		.view-tab.active::after {
+			left: 0;
+			right: 0;
+		}
+
 		.workspace {
-			grid-template-columns: 276px minmax(0, 1fr);
+			display: block;
+			overflow-y: auto;
+		}
+
+		.rail {
+			border-right: 0;
+			border-bottom: 1px solid var(--line);
+			overflow: visible;
+		}
+
+		.lens-nav {
+			flex-direction: row;
+			border-bottom: 1px solid var(--line);
+		}
+
+		.lens-tab {
+			flex: 1 1 0;
+			grid-template-columns: 16px minmax(0, 1fr);
+			grid-template-rows: auto auto;
+			gap: 2px 8px;
+			padding: 8px 10px;
+			border-left: 0;
+			border-top: 0;
+			border-bottom: 2px solid transparent;
+		}
+
+		.lens-tab + .lens-tab {
+			border-left: 1px solid var(--line-soft);
+			border-top: 0;
+		}
+
+		.lens-tab.active {
+			border-bottom-color: var(--amber);
+		}
+
+		.lens-code {
+			grid-row: 1 / span 2;
+		}
+
+		.lens-name {
+			font-size: 12px;
+		}
+
+		.lens-count {
+			font-size: 11px;
 		}
 
 		.stage {
-			padding: 14px 16px 18px;
-		}
-
-		.brand-sub {
-			display: none;
+			overflow: visible;
 		}
 	}
 
-	@media (max-width: 1080px) {
-		.lower {
-			grid-template-columns: 1fr;
+	@media (max-width: 760px) {
+		.brand-sub {
+			display: none;
+		}
+
+		.top-status {
+			gap: 8px;
+		}
+
+		.as-of {
+			flex-direction: row;
+			align-items: baseline;
+			gap: 6px;
+		}
+
+		.chart-head {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		.quote {
+			align-items: flex-start;
+			text-align: left;
+		}
+
+		.quote-meta,
+		.quote-export {
+			justify-content: flex-start;
+		}
+	}
+	@media (max-width: 520px) {
+		.brand {
+			padding-right: 8px;
+		}
+
+		.top-status {
+			gap: 6px;
 		}
 
 		.as-of {
 			display: none;
+		}
+
+		.view-tab {
+			margin-right: 16px;
 		}
 	}
 </style>

@@ -1,4 +1,5 @@
 import { changeWindowLabel, changeWindowSteps, periodEndDate } from "./format";
+import { type Locale, t } from "./i18n";
 import type {
 	CalendarEvent,
 	Dashboard,
@@ -42,7 +43,10 @@ export interface SeriesSummary {
 	changeLabel: string;
 }
 
-export function summarizeSeries(bundle: SeriesBundle): SeriesSummary {
+export function summarizeSeries(
+	bundle: SeriesBundle,
+	locale: Locale = "id",
+): SeriesSummary {
 	const observations = bundle.observations;
 	const last = observations.at(-1) ?? null;
 	const steps = changeWindowSteps(bundle.meta.frequency);
@@ -54,7 +58,7 @@ export function summarizeSeries(bundle: SeriesBundle): SeriesSummary {
 	return {
 		last,
 		changePct,
-		changeLabel: changeWindowLabel(bundle.meta.frequency),
+		changeLabel: changeWindowLabel(bundle.meta.frequency, locale),
 	};
 }
 
@@ -97,6 +101,7 @@ export function summarizeHorizonEvents(
 	firstForecastTs: string,
 	lastForecastTs: string,
 	frequency: Frequency,
+	locale: Locale = "id",
 ): string[] {
 	const horizonEnd = periodEndDate(lastForecastTs, frequency);
 	const inRange = events.filter(
@@ -111,6 +116,6 @@ export function summarizeHorizonEvents(
 		}
 		if (!named.includes(event.label)) named.push(event.label);
 	}
-	if (paydays > 0) named.push(`${paydays}× gajian`);
+	if (paydays > 0) named.push(t(locale, "chart.paydays", { count: paydays }));
 	return named;
 }

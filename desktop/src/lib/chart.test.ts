@@ -56,7 +56,7 @@ const EVENTS: CalendarEvent[] = [
 
 describe("buildChartModel calendar annotation bucketing", () => {
 	it("buckets events into monthly category dates for tooltip and markLine", () => {
-		const model = buildChartModel(monthlyBundle(), EVENTS, "#b8f24a");
+		const model = buildChartModel(monthlyBundle(), EVENTS, "#ffb000");
 		expect(model.tooltipByDate.get("2026-12-01")?.eventLabels).toContain(
 			"Natal",
 		);

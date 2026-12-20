@@ -4,9 +4,9 @@ from pathlib import Path
 
 import duckdb
 import pytest
-from fmcg_forecast.forecast import add_months, future_periods, run_forecast
-from fmcg_forecast.model import QUANTILE_KEYS
-from fmcg_forecast.seed import run_seed
+from open_fmcg_forecast.forecast import add_months, future_periods, run_forecast
+from open_fmcg_forecast.model import QUANTILE_KEYS
+from open_fmcg_forecast.seed import run_seed
 
 
 def test_add_months_handles_year_rollover() -> None:
@@ -68,9 +68,9 @@ class FakeModel:
 def test_run_forecast_skips_short_series_and_writes_quantiles(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     run_seed(db_path, as_of=date(2026, 12, 19))
-    monkeypatch.setattr("fmcg_forecast.forecast.TimesFmOnnx", FakeModel)
+    monkeypatch.setattr("open_fmcg_forecast.forecast.TimesFmOnnx", FakeModel)
 
     summary = run_forecast(
         db_path=db_path,
@@ -172,7 +172,7 @@ def test_run_forecast_quarterly_accepts_quarter_end_timestamps(
     conn.executemany("INSERT INTO observations VALUES (?, ?, ?)", rows)
     conn.close()
 
-    monkeypatch.setattr("fmcg_forecast.forecast.TimesFmOnnx", FakeModel)
+    monkeypatch.setattr("open_fmcg_forecast.forecast.TimesFmOnnx", FakeModel)
     summary = run_forecast(db_path=db_path, model_path=tmp_path / "unused.onnx")
     assert summary["series"] == 1
     assert summary["points"] == 8
@@ -193,7 +193,7 @@ def test_run_forecast_quarterly_accepts_quarter_end_timestamps(
 
 
 def test_run_forecast_rejects_unknown_series(tmp_path: Path) -> None:
-    db_path = tmp_path / "fmcg.duckdb"
+    db_path = tmp_path / "open-fmcg.duckdb"
     run_seed(db_path, as_of=date(2026, 12, 19))
     with pytest.raises(ValueError, match="Unknown series"):
         run_forecast(db_path=db_path, series_ids=["does:not:exist"])
@@ -226,7 +226,7 @@ def test_run_forecast_uses_trading_days_for_weekday_only_daily_series(
     )
     conn.close()
 
-    monkeypatch.setattr("fmcg_forecast.forecast.TimesFmOnnx", FakeModel)
+    monkeypatch.setattr("open_fmcg_forecast.forecast.TimesFmOnnx", FakeModel)
     summary = run_forecast(db_path=db_path, model_path=tmp_path / "unused.onnx")
     assert summary["points"] == 30
     conn = duckdb.connect(str(db_path), read_only=True)

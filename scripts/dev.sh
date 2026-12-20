@@ -18,7 +18,7 @@ for tool in uv node npx curl; do
 done
 
 mkdir -p "$ROOT/.cache"
-SYNC_URL="${FMCG_SYNC_URL:-http://127.0.0.1:8787}"
+SYNC_URL="${OPEN_FMCG_SYNC_URL:-http://127.0.0.1:8787}"
 SYNC_URL="${SYNC_URL%/}"
 WORKER_VARS="$ROOT/worker/.dev.vars"
 CREATED_VARS=0
@@ -44,7 +44,7 @@ fi
 read_var() {
 	awk -v key="$1" 'index($0, key "=") == 1 { sub(/^[^=]*=/, ""); value = $0 } END { print value }' "$WORKER_VARS"
 }
-SYNC_TOKEN="${FMCG_SYNC_TOKEN:-$(read_var SYNC_TOKEN)}"
+SYNC_TOKEN="${OPEN_FMCG_SYNC_TOKEN:-$(read_var SYNC_TOKEN)}"
 OWNER_PASSWORD="$(read_var OWNER_PASSWORD)"
 if [[ -z "$SYNC_TOKEN" || -z "$OWNER_PASSWORD" ]]; then
 	echo "worker/.dev.vars harus berisi SYNC_TOKEN dan OWNER_PASSWORD." >&2
@@ -60,28 +60,26 @@ if [[ ! -d "$ROOT/desktop/node_modules" ]]; then
 	(cd "$ROOT/desktop" && npm install --no-audit --no-fund)
 fi
 
-DB="$ROOT/desktop/data/fmcg.duckdb"
-if [[ ! -f "$DB" ]]; then
-	echo "→ membuat data awal DuckDB (sample 3 lensa)"
-	(cd "$ROOT/sidecar" && uv run fmcg-seed)
-fi
+DB="$ROOT/desktop/data/open-fmcg.duckdb"
+echo "→ menyiapkan schema DuckDB tanpa data sampel"
+(cd "$ROOT/sidecar" && uv run open-fmcg-init --db "$DB" --purge-sample)
 
 MODEL="$ROOT/.cache/models/timesfm3-mixed_int8_16of20-c128-h64.onnx"
 if [[ ! -f "$MODEL" ]]; then
 	echo "→ mengunduh model TimesFM 3.0 ONNX (mixed INT8, ±509 MB)"
-	(cd "$ROOT/sidecar" && uv run fmcg-fetch-model)
+	(cd "$ROOT/sidecar" && uv run open-fmcg-fetch-model)
 fi
 
-if [[ "${FMCG_SKIP_FORECAST:-0}" != "1" ]]; then
+if [[ "${OPEN_FMCG_SKIP_FORECAST:-0}" != "1" ]]; then
 	echo "→ menjalankan forecast TimesFM lokal"
-	if ! (cd "$ROOT/sidecar" && uv run fmcg-forecast >"$ROOT/.cache/forecast.log" 2>&1); then
+	if ! (cd "$ROOT/sidecar" && uv run open-fmcg-forecast >"$ROOT/.cache/forecast.log" 2>&1); then
 		echo "  peringatan: forecast gagal (lihat .cache/forecast.log); memakai forecast tersimpan bila ada." >&2
 	fi
 fi
 
 if [[ "$LOCAL_WORKER" == "1" ]]; then
 	echo "→ migrasi D1 lokal"
-	(cd "$ROOT/worker" && npx wrangler d1 migrations apply fmcg-id --local >/dev/null)
+	(cd "$ROOT/worker" && npx wrangler d1 migrations apply open-fmcg --local >/dev/null)
 fi
 
 WORKER_PID=""
@@ -94,13 +92,13 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-if curl -sf "$SYNC_URL/" 2>/dev/null | grep -q '"name":"fmcg-id"'; then
-	echo "→ Worker fmcg-id sudah aktif di $SYNC_URL"
+if curl -sf "$SYNC_URL/" 2>/dev/null | grep -q '"name":"open-fmcg"'; then
+	echo "→ Worker open-fmcg sudah aktif di $SYNC_URL"
 elif [[ "$LOCAL_WORKER" == "0" ]]; then
-	echo "Worker remote di $SYNC_URL tidak merespons sebagai fmcg-id. Cek koneksi, URL, dan status deploy." >&2
+	echo "Worker remote di $SYNC_URL tidak merespons sebagai open-fmcg. Cek koneksi, URL, dan status deploy." >&2
 	exit 1
 elif curl -sf "$SYNC_URL/" >/dev/null 2>&1; then
-	echo "Port di $SYNC_URL dipakai layanan lain (bukan fmcg-id). Hentikan dulu atau set FMCG_SYNC_URL." >&2
+	echo "Port di $SYNC_URL dipakai layanan lain (bukan open-fmcg). Hentikan dulu atau set OPEN_FMCG_SYNC_URL." >&2
 	exit 1
 else
 	echo "→ menjalankan Cloudflare Worker lokal di $SYNC_URL"
@@ -121,21 +119,21 @@ else
 	fi
 fi
 
-if [[ "${FMCG_SKIP_PUSH:-0}" != "1" && ("$LOCAL_WORKER" == "1" || "${FMCG_AUTO_PUSH:-0}" == "1") ]]; then
+if [[ "${OPEN_FMCG_SKIP_PUSH:-0}" != "1" && ("$LOCAL_WORKER" == "1" || "${OPEN_FMCG_AUTO_PUSH:-0}" == "1") ]]; then
 	echo "→ push snapshot ringkas ke Worker"
-	if (cd "$ROOT/sidecar" && uv run fmcg-snapshot --out "$ROOT/.cache/cloud-snapshot.json") >/dev/null; then
+	if (cd "$ROOT/sidecar" && uv run open-fmcg-snapshot --out "$ROOT/.cache/cloud-snapshot.json") >/dev/null; then
 		if ! node "$ROOT/scripts/push-snapshot.mjs" "$SYNC_URL" "$SYNC_TOKEN" "$ROOT/.cache/cloud-snapshot.json" >"$ROOT/.cache/push.log" 2>&1; then
 			echo "  peringatan: push awal gagal (lihat .cache/push.log); aplikasi tetap jalan." >&2
 		fi
 	else
 		echo "  peringatan: snapshot cloud gagal dibuat; aplikasi tetap jalan." >&2
 	fi
-elif [[ "${FMCG_SKIP_PUSH:-0}" != "1" ]]; then
-	echo "→ auto-push dilewati untuk Worker remote (set FMCG_AUTO_PUSH=1 atau pakai tombol Push snapshot)"
+elif [[ "${OPEN_FMCG_SKIP_PUSH:-0}" != "1" ]]; then
+	echo "→ auto-push dilewati untuk Worker remote (set OPEN_FMCG_AUTO_PUSH=1 atau pakai tombol Push snapshot)"
 fi
 
 echo ""
-echo "FMCG ID siap:"
+echo "Open FMCG siap:"
 echo "  Worker MCP   : $SYNC_URL/mcp"
 echo "  OAuth login  : $SYNC_URL/oauth/authorize"
 if [[ "$LOCAL_WORKER" == "1" ]]; then
@@ -151,14 +149,14 @@ echo ""
 
 if [[ "$MODE" == "web" ]]; then
 	echo "→ menyiapkan dashboard.json untuk pratinjau web"
-	(cd "$ROOT/sidecar" && uv run fmcg-snapshot --dashboard --out "$ROOT/desktop/public/dashboard.json") >/dev/null
+	(cd "$ROOT/sidecar" && uv run open-fmcg-snapshot --dashboard --out "$ROOT/desktop/public/dashboard.json") >/dev/null
 	cd "$ROOT/desktop"
 	npm run dev -- --host 127.0.0.1
 	exit $?
 fi
 
-export FMCG_SYNC_URL="$SYNC_URL"
-export FMCG_SYNC_TOKEN="$SYNC_TOKEN"
-export FMCG_ROOT="$ROOT"
+export OPEN_FMCG_SYNC_URL="$SYNC_URL"
+export OPEN_FMCG_SYNC_TOKEN="$SYNC_TOKEN"
+export OPEN_FMCG_ROOT="$ROOT"
 cd "$ROOT/desktop"
 npm run tauri dev

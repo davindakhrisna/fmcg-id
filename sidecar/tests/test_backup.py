@@ -3,8 +3,8 @@ from pathlib import Path
 
 import duckdb
 import pytest
-from fmcg_forecast.backup import export_database, import_database, main
-from fmcg_forecast.seed import run_seed
+from open_fmcg_forecast.backup import export_database, import_database, main
+from open_fmcg_forecast.seed import run_seed
 
 
 def test_export_and_import_roundtrip(tmp_path: Path) -> None:
@@ -90,7 +90,7 @@ def test_import_force_failure_preserves_existing_database(tmp_path: Path) -> Non
 def test_import_swap_and_rollback_failure_preserves_backup(
     tmp_path: Path, monkeypatch
 ) -> None:
-    import fmcg_forecast.backup as backup_module
+    import open_fmcg_forecast.backup as backup_module
 
     source = tmp_path / "source.duckdb"
     run_seed(source, as_of=date(2026, 12, 19))

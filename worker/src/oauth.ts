@@ -143,25 +143,26 @@ function page(title: string, body: string): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title>
 <style>
-:root { color-scheme: dark; --ink: #0d1411; --panel: #131d18; --line: #26362e; --paper: #f1ecdd; --muted: #93a297; --pandan: #b8f24a; --cabai: #ff6b4a; --kunyit: #f2b544; }
+:root { color-scheme: dark; --ink: #000000; --surface: #0a0a0a; --line: #262626; --line-soft: rgba(255, 255, 255, 0.1); --line-strong: #3d3d3d; --text: #ffffff; --text-2: #d4d4d4; --muted: #a3a3a3; --amber: #ffb000; --orange: #ff6b00; }
 * { box-sizing: border-box; }
-body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: radial-gradient(circle at 20% 0%, #18271f 0%, var(--ink) 55%); color: var(--paper); font: 15px/1.5 ui-sans-serif, system-ui, sans-serif; padding: 24px; }
-main { width: 100%; max-width: 440px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 28px; box-shadow: 0 24px 60px rgb(0 0 0 / 0.35); }
-.brand { font-size: 12px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--pandan); font-weight: 700; }
-h1 { margin: 10px 0 8px; font-size: 26px; line-height: 1.15; letter-spacing: -0.02em; }
-p { margin: 0 0 16px; color: var(--muted); }
-strong { color: var(--paper); }
-.redirect { background: var(--ink); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; margin-bottom: 16px; font-size: 12px; color: var(--muted); }
-.redirect code { display: block; margin-top: 3px; color: var(--paper); word-break: break-all; }
-.warn { background: rgb(242 181 68 / 0.1); border: 1px solid rgb(242 181 68 / 0.32); color: #f4cd7e; padding: 9px 11px; border-radius: 9px; margin-bottom: 16px; font-size: 12.5px; }
-label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
-input[type=password] { width: 100%; padding: 12px 14px; border-radius: 9px; border: 1px solid var(--line); background: var(--ink); color: var(--paper); font: inherit; outline: none; }
-input[type=password]:focus { border-color: var(--pandan); }
-button { margin-top: 14px; width: 100%; padding: 12px 14px; border: 0; border-radius: 9px; background: var(--pandan); color: #10200a; font: inherit; font-weight: 700; cursor: pointer; }
-button:hover { filter: brightness(1.06); }
-.error { background: rgb(255 107 74 / 0.12); border: 1px solid rgb(255 107 74 / 0.4); color: #ffb4a4; padding: 10px 12px; border-radius: 9px; margin-bottom: 16px; font-size: 13px; }
-.meta { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
-code { color: var(--paper); word-break: break-all; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--ink); color: var(--text); font: 13.5px/1.45 ui-sans-serif, system-ui, sans-serif; padding: 24px; }
+main { width: 100%; max-width: 420px; padding: 28px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.brand { font-size: 11px; letter-spacing: 0.01em; color: var(--amber); font-weight: 500; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+h1 { margin: 10px 0 8px; font-family: ui-sans-serif, system-ui, sans-serif; font-size: 26px; font-weight: 600; line-height: 1.12; letter-spacing: -0.02em; color: var(--text); }
+p { margin: 0 0 14px; color: var(--text-2); font-size: 13.5px; line-height: 1.45; }
+strong { color: var(--text); }
+.redirect { background: var(--surface); border: 1px solid var(--line); border-radius: 2px; padding: 10px 12px; margin-bottom: 14px; font-size: 11.5px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.redirect code { display: block; margin-top: 4px; color: var(--text); word-break: break-all; }
+.warn { background: var(--surface); border-left: 2px solid var(--amber); color: var(--amber); padding: 8px 12px; margin-bottom: 14px; font-size: 12px; line-height: 1.45; }
+label { display: block; font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); margin-bottom: 6px; }
+input[type=password] { width: 100%; height: 34px; padding: 0 10px; border-radius: 2px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); font: 12px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace; outline: none; }
+input[type=password]:focus { border-color: var(--amber); outline: 2px solid var(--amber); outline-offset: 1px; }
+button { margin-top: 14px; width: 100%; min-height: 34px; padding: 0 14px; border: 1px solid var(--amber); border-radius: 2px; background: var(--amber); color: #000000; font: 600 12.5px/1.2 ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
+button:hover { background: #ffc233; border-color: #ffc233; }
+button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.error { background: var(--surface); border-left: 2px solid var(--orange); color: var(--orange); padding: 8px 12px; margin-bottom: 14px; font-size: 12.5px; line-height: 1.45; }
+.meta { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line-soft); font-size: 11px; line-height: 1.5; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+code { color: var(--text); word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 </style>
 </head>
 <body><main>${body}</main></body>
@@ -194,8 +195,8 @@ function renderLoginPage(
 	const isNew =
 		Number.isFinite(createdMs) && Date.now() - createdMs < 60 * 60 * 1000;
 	return page(
-		"Authorize — FMCG ID",
-		`<div class="brand">FMCG ID · Serverless MCP</div>
+		"Open FMCG: Authorize",
+		`<div class="brand">Open FMCG | Serverless MCP</div>
 <h1>Izinkan akses baca</h1>
 <p><strong>${escapeHtml(ctx.clientName)}</strong> meminta akses read-only ke snapshot data FMCG Indonesia (scope <code>${SCOPE}</code>).</p>
 <div class="redirect">Kode otorisasi akan dikirim ke:<code>${escapeHtml(ctx.redirectUri)}</code></div>
@@ -213,8 +214,8 @@ ${hidden}
 
 function renderErrorPage(error: string, description: string): string {
 	return page(
-		"OAuth error — FMCG ID",
-		`<div class="brand">FMCG ID · OAuth</div>
+		"Open FMCG: OAuth error",
+		`<div class="brand">Open FMCG | OAuth</div>
 <h1>Permintaan tidak valid</h1>
 <div class="error"><strong>${escapeHtml(error)}</strong><br>${escapeHtml(description)}</div>
 <p>Kembali ke aplikasi yang meminta otorisasi lalu ulangi proses koneksi.</p>`,

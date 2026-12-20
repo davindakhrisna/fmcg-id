@@ -1,0 +1,238 @@
+# Open FMCG
+
+Aplikasi desktop analitik FMCG Indonesia untuk pemakaian pribadi. Data tersimpan lokal di DuckDB, forecast berjalan lokal dengan TimesFM 3.0 ONNX, dan snapshot ringkas bisa dicerminkan ke Cloudflare Worker read-only lewat MCP untuk dipakai di ChatGPT.
+
+Aplikasi tersedia untuk Windows, macOS, dan Linux.
+
+## Fitur utama
+
+- Tiga lensa data terpisah:
+  - Lensa A: harga pangan, makro, komoditas global, dan USD/IDR.
+  - Lensa B: emiten FMCG IDX dan laporan keuangan kuartalan.
+  - Lensa C: watchlist harga SKU ritel dan marketplace.
+- Halaman Terminal untuk price analysis per seri, halaman Demand untuk analisis permintaan, halaman Analysis untuk analisis lintas seri, dan halaman Settings.
+- Frekuensi daily, monthly, dan quarterly tidak dicampur dalam satu seri, chart, tabel, atau input forecast.
+- Forecast lokal TimesFM 3.0 dengan 9 kuantil (`q10` sampai `q90`) dan horizon per frekuensi.
+- Demand analysis menampilkan sinyal permintaan rumah tangga, pendapatan emiten FMCG, keranjang harga ritel, dan tekanan harga pangan.
+- Analisis lintas seri: perubahan window, perubahan 1 tahun, volatilitas tahunan dengan metadata kalender eksplisit, cakupan forecast, ringkasan per lensa, dan margin emiten.
+- Tabel Series dan FMCG ticker margins di halaman Analysis memakai area gulir dengan header lengket saat baris lebih dari sekitar 10 item.
+- Ekspor CSV: ringkasan, observasi, forecast, margin emiten, serta observasi dan forecast per seri. Pemisah CSV bisa dipilih koma atau titik koma.
+- Di desktop Tauri, ekspor seluruh observasi dan forecast ditulis streaming langsung dari DuckDB lewat backend Rust.
+- Setup Cloudflare Worker, D1, OAuth, dan MCP langsung dari halaman Settings tanpa wrangler CLI.
+- Bahasa antarmuka Indonesia dan English.
+
+## Data nyata, bukan data dummy
+
+Aplikasi tidak lagi mengisi dataset sampel secara otomatis. Saat pertama dibuka atau saat bootstrap dijalankan, schema DuckDB dibuat kosong dan seri sampel lama dengan penanda `(sample)` atau `(seed demo)` dibersihkan otomatis.
+
+Sumber data nyata yang sudah tersedia di sidecar:
+
+| Lensa | Sumber | Perintah ingest | Catatan |
+| --- | --- | --- | --- |
+| A | PIHPS Bank Indonesia | `uv run open-fmcg-ingest pihps` | Harga harian komoditas pangan utama dari endpoint publik PIHPS, saat ini jendela terbaru yang dipublikasikan halaman PIHPS |
+| A, B | Yahoo Finance | `uv run open-fmcg-ingest yahoo --range 10y` | Harga saham IDX FMCG, komoditas global, dan kurs USD/IDR. Bukan sumber primer BEI, provenance dicatat per seri |
+| A, B, C | CSV resmi atau ekspor vendor | `uv run open-fmcg-ingest csv --file data.csv --series-id ... --calendar trading` | Wajib mencatat `--source` yang jujur; dipakai untuk data BPS, BI, BEI, atau data permintaan |
+| C | Halaman produk publik berformat JSON-LD | `uv run open-fmcg-ingest sku --watchlist watchlist.json` | Scrape harga satu titik per hari dari URL watchlist yang kamu tentukan. Untuk volume penjualan atau realtime penuh dibutuhkan API resmi marketplace atau layanan scraping berbayar |
+
+Data demo tetap bisa dibuat hanya lewat perintah eksplisit `uv run open-fmcg-seed` dan selalu ditandai `(sample)` atau `(seed demo)`.
+
+### Menambah seri demand
+
+Halaman Demand mengenali seri lensa A dengan salah satu kriteria:
+
+- `category` bernilai `permintaan` atau `demand`
+- `series_id` diawali `a:demand:` atau `a:permintaan:`
+- ID atau judul makro `indeks-penjualan-riil`, `penjualan riil`, `survei-konsumen`, atau `survei konsumen`
+
+Contoh impor seri demand dari CSV resmi BPS atau BI:
+
+```bash
+cd sidecar
+uv run open-fmcg-ingest csv \
+  --file volume-ritel.csv \
+  --series-id a:demand:volume-ritel \
+  --lens A \
+  --frequency monthly \
+  --title "Volume ritel" \
+  --unit indeks \
+  --source "BPS | data resmi" \
+  --category permintaan \
+  --calendar calendar
+```
+
+Setelah seri diimpor, buka halaman Demand atau jalankan ulang snapshot web preview.
+
+## Menjalankan aplikasi
+
+### Prasyarat
+
+Cara yang disarankan memakai Nix flake dan direnv:
+
+```bash
+direnv allow
+# atau
+nix develop
+```
+
+Jika tidak memakai Nix, siapkan secara manual:
+
+- Rust stable dan Cargo
+- Node.js 22 atau lebih baru
+- `uv` untuk Python sidecar
+- Python 3.12 sampai 3.13 melalui `uv`
+- Dependensi sistem Tauri:
+  - Linux: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libsoup-3.0-dev`, `libssl-dev`, `libxdo-dev`, `libxcb1-dev`, `patchelf`, `build-essential`
+  - macOS: Xcode Command Line Tools
+  - Windows: MSVC build tools dan WebView2
+
+### Satu perintah development
+
+```bash
+# Aplikasi desktop Tauri, disarankan
+node scripts/dev.mjs tauri
+# atau di Unix/Nix
+nix develop -c bash scripts/dev.sh tauri
+
+# Pratinjau web di browser
+node scripts/dev.mjs web
+```
+
+`scripts/dev.mjs` berjalan lintas platform dan `scripts/dev.sh` tetap tersedia untuk Unix/Nix. Keduanya akan:
+
+1. membuat `worker/.dev.vars` berisi `SYNC_TOKEN`, `OWNER_PASSWORD`, dan `ALLOWED_ORIGINS` jika belum ada
+2. memasang dependency worker dan desktop jika belum ada
+3. menyiapkan schema DuckDB kosong dan membersihkan seri sampel lama
+4. mengunduh model TimesFM jika belum ada, kecuali `OPEN_FMCG_SKIP_MODEL=1`
+5. menjalankan forecast lokal jika model tersedia
+6. menjalankan migrasi D1 lokal dan Cloudflare Worker lokal
+7. mengirim snapshot awal jika memungkinkan
+8. menjalankan Tauri atau Vite
+
+### Kenapa Local Runtime menampilkan nilai kosong atau `uv dev`
+
+- **App version, DuckDB path, desktop ID kosong atau `-`**: biasanya kamu membuka pratinjau web lewat `npm run dev` atau Vite di browser. Pratinjau web tidak punya runtime Tauri sehingga `get_app_info` tidak tersedia. Jalankan `node scripts/dev.mjs tauri` atau `nix develop -c bash scripts/dev.sh tauri` untuk membuka aplikasi desktop sungguhan.
+- **Sidecar mode `uv dev`**: di mode development sidecar dijalankan lewat `uv`. Build rilis memakai binary sidecar bawaan sehingga baris ini menampilkan `Binary bawaan` atau `Bundled binary`.
+- **Model TimesFM belum diunduh**: file model 509 MB tidak dibundel di aplikasi. Klik tombol unduh di Settings, atau jalankan `uv run open-fmcg-fetch-model` dari folder `sidecar`. Unduhan memakai cache persisten sehingga bisa dilanjutkan, menampilkan progres persen di Settings, dan mencoba ulang otomatis hingga tiga kali.
+- **DuckDB belum ada**: aplikasi membuat schema kosong otomatis saat pertama dibuka. Tidak ada lagi data sampel otomatis. Isi data nyata dengan perintah ingest di atas.
+- **Desktop ID**: dibuat otomatis dan persisten di config aplikasi saat pertama kali dibutuhkan. Override lewat `OPEN_FMCG_DESKTOP_ID` jika perlu.
+- **Masih ada kata Indonesia saat bahasa English**: data mentah seperti nama komoditas dan judul seri dari sumber resmi tetap ditampilkan apa adanya. Label UI, kategori, sumber sampel, label lokal runtime, dan pesan status utama sudah dilokalkan. Pesan error mentah dari command backend Rust/Python masih dapat muncul dalam Bahasa Indonesia pada kondisi gagal tertentu (issue #5).
+
+### Variabel environment
+
+| Variabel | Default | Fungsi |
+| --- | --- | --- |
+| `OPEN_FMCG_SYNC_URL` | `http://127.0.0.1:8787` | URL Worker lokal atau remote |
+| `OPEN_FMCG_SYNC_TOKEN` | dari `worker/.dev.vars` atau config | Override token sync |
+| `OPEN_FMCG_AUTO_PUSH` | `0` | Aktifkan auto-push saat Worker remote |
+| `OPEN_FMCG_SKIP_MODEL` | `0` | Lewati unduhan model saat dev script |
+| `OPEN_FMCG_SKIP_FORECAST` | `0` | Lewati forecast saat startup development |
+| `OPEN_FMCG_SKIP_PUSH` | `0` | Lewati push snapshot saat startup development |
+| `OPEN_FMCG_DB_PATH` | `desktop/data/open-fmcg.duckdb` | Path database DuckDB |
+| `OPEN_FMCG_ONNX_MODEL` | `.cache/models/...onnx` | Path model TimesFM |
+| `OPEN_FMCG_SIDECAR_BIN` | binary bawaan atau `uv` | Override binary sidecar |
+| `OPEN_FMCG_DESKTOP_ID` | dibuat otomatis | Override desktop ID |
+| `OPEN_FMCG_CLOUDFLARE_API_TOKEN` | tidak disimpan | Token Cloudflare sementara untuk redeploy tanpa menyimpan ke disk |
+
+## Layanan eksternal dan secrets yang dibutuhkan
+
+### Cloudflare Worker, D1, OAuth, dan MCP
+
+Dibutuhkan jika kamu ingin sinkronisasi cloud dan akses MCP:
+
+- `Cloudflare API token` dengan izin:
+  - `Workers Scripts:Edit`
+  - `D1:Edit`
+  - `Account Settings:Read` untuk deteksi Account ID otomatis
+- `Account ID` opsional jika token hanya punya satu akun
+- `workers.dev subdomain` opsional
+
+Token Cloudflare tidak lagi disimpan ke `config.json`. Token hanya disimpan di memori proses selama aplikasi berjalan, sehingga setelah restart tombol redeploy meminta `Setup ulang` untuk memasukkan token lagi. `SYNC_TOKEN` dan `OWNER_PASSWORD` dibuat otomatis oleh aplikasi dan disimpan di config lokal dengan mode 0600 di Unix. Nama database D1 baru diturunkan dari nama Worker dan desktop ID agar tidak bentrok dengan database lain bernama sama.
+
+### Data resmi BPS, BI, BEI, dan marketplace
+
+- **BPS Web API**: dibutuhkan `BPS_API_KEY` dari `https://webapi.bps.go.id/developer/` untuk menarik seri resmi seperti IPR, Survei Konsumen, dan inflasi secara otomatis. Konektor BPS otomatis belum disertakan; sementara gunakan `open-fmcg-ingest csv` dengan data resmi yang diunduh dari BPS/BI.
+- **Marketplace (Shopee, Tokopedia, dan lainnya)**: scrape JSON-LD publik tidak membutuhkan key untuk halaman yang mengizinkan, tetapi harga realtime, riwayat historis, dan volume penjualan membutuhkan API resmi partner/affiliate atau layanan scraping berbayar. Secrets yang perlu disiapkan bila konektor tersebut diaktifkan:
+  - `SHOPEE_AFFILIATE_APP_ID`, `SHOPEE_AFFILIATE_APP_SECRET`
+  - `TOKOPEDIA_CLIENT_ID`, `TOKOPEDIA_CLIENT_SECRET`
+  - atau `SCRAPER_API_KEY` / proxy residensial berlisensi
+- **Yahoo Finance**: tidak membutuhkan secret. Gunakan hanya untuk harga pasar sekunder dengan provenance yang tercatat.
+- **Hugging Face / TimesFM**: tidak membutuhkan secret. Model publik pinned revision diunduh dan diverifikasi SHA-256.
+
+### Penandatanganan release
+
+Installer Windows dan macOS saat ini belum ditandatangani. Jika sertifikat tersedia, secrets CI yang dibutuhkan:
+
+- Windows: `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD`
+- macOS: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_SPECIFIC_PASSWORD`
+
+Status ini tercatat di issue #4.
+
+## Sidecar CLI
+
+Semua perintah sidecar dijalankan dari folder `sidecar`:
+
+```bash
+cd sidecar
+uv run open-fmcg-init --db ../desktop/data/open-fmcg.duckdb --purge-sample
+uv run open-fmcg-ingest pihps
+uv run open-fmcg-ingest yahoo --range 10y
+uv run open-fmcg-fetch-model
+uv run open-fmcg-forecast
+uv run open-fmcg-snapshot --dashboard --out ../desktop/public/dashboard.json
+```
+
+Format CSV untuk `open-fmcg-ingest csv` membutuhkan kolom `ts` (`YYYY-MM-DD`) dan `value`, dengan `--series-id` sesuai prefix lensa (`a:`, `b:`, `c:`). Gunakan `--calendar trading` untuk seri 252 hari bursa dan `--calendar calendar` untuk seri 365 hari kalender.
+
+## Panduan pemakaian
+
+### Terminal
+
+- Pilih lensa A, B, atau C di panel kiri.
+- Pilih seri dari daftar di panel kiri.
+- Chart menampilkan observasi historis, pita forecast, dan anotasi kalender Indonesia.
+- Kartu forecast menampilkan median, sebaran kuantil, horizon, dan unit seri.
+- Tombol `Jalankan forecast` menghitung forecast lokal untuk seri dengan minimal 128 observasi.
+- Tombol ekspor CSV di header chart menyimpan observasi atau forecast seri terpilih. Pilih pemisah koma atau titik koma di sebelah tombol ekspor.
+- Tombol `Push snapshot` mengirim snapshot ringkas ke Cloudflare Worker.
+
+### Demand
+
+Halaman Demand merangkum:
+
+- Sinyal penjualan riil (IPR), keyakinan konsumen (SK), inflasi IHK, median pendapatan emiten FMCG, dan median perubahan keranjang SKU ritel.
+- Tabel indikator permintaan yang bisa diklik untuk membuka chart di Terminal.
+- Tabel tekanan harga pangan dari seri lensa A kategori harga pangan.
+- Tabel pendapatan emiten FMCG dari seri lensa B.
+
+Jika seri indikator belum diimpor, halaman menampilkan empty state yang menjelaskan cara menambah seri demand.
+
+### Analysis
+
+- Tabel semua seri dengan filter lensa, filter frekuensi, pencarian, sorting kolom, dan unit pada sel nilai terakhir.
+- Tabel Series dan FMCG ticker margins memiliki scrollbar internal saat isinya panjang, dengan header kolom tetap terlihat.
+- Tabel margin menampilkan sumber seri pendapatan dan laba bersih, termasuk penanda `(sample)` bila ada.
+- Tombol ekspor ringkasan, observasi, forecast, dan margin CSV mengikuti filter aktif dan pilihan pemisah koma atau titik koma.
+- Di desktop Tauri, ekspor seluruh observasi dan forecast ditulis streaming dari DuckDB oleh backend Rust sehingga tidak membangun seluruh CSV di memori webview.
+
+### Settings
+
+- Mengelola Cloudflare Worker, D1, OAuth, MCP, push snapshot, redeploy, dan disconnect.
+- Menampilkan runtime lokal: versi aplikasi, path DuckDB, path model TimesFM, status model, mode sidecar, desktop ID, dan bahasa.
+- Menampilkan progres unduhan model, persen, dan ukuran MB.
+- Di pratinjau web, panel Local Runtime menampilkan petunjuk cara menjalankan aplikasi desktop Tauri alih-alih nilai kosong.
+
+## Troubleshooting
+
+- `Model ONNX belum ada`: buka Settings dan klik `Unduh model forecast`, atau jalankan `uv run open-fmcg-fetch-model` dari `sidecar`.
+- `DuckDB belum ada`: aplikasi membuat schema kosong otomatis saat pertama dibuka. Isi data nyata dengan `open-fmcg-ingest`.
+- `Worker cloud belum dikonfigurasi`: siapkan Worker dari halaman Settings, atau jalankan lewat `scripts/dev.mjs`.
+- Worker lokal gagal start: cek `.cache/worker.log` dan pastikan port 8787 tidak dipakai layanan lain.
+- Setup Cloudflare gagal: pastikan token punya izin `Workers Scripts:Edit`, `D1:Edit`, dan `Account Settings:Read`.
+- Push awal setelah deploy gagal: aplikasi sudah mencoba backoff eksponensial hingga sekitar 60 detik. Jika masih gagal, klik `Push snapshot` lagi setelah DNS `workers.dev` aktif.
+- Build Linux gagal karena WebKitGTK/GTK: gunakan `nix develop` atau pasang dependensi sistem pada bagian prasyarat.
+
+## Dokumen terkait
+
+- `DESIGN.md`: aturan visual dan copy aplikasi.
+- `AGENTS.md`: prinsip kontribusi repo.
+- Issue tracker: https://github.com/davindakhrisna/open-fmcg/issues

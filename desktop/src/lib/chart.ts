@@ -4,10 +4,12 @@ import {
 	escapeHtml,
 	formatCompact,
 	formatDate,
+	formatUnitLabel,
 	formatValue,
 	hexToRgba,
 	parseIsoDate,
 } from "./format";
+import { type Locale, t } from "./i18n";
 import type { CalendarEvent, ForecastPoint, Frequency } from "./types";
 
 export interface TooltipInfo {
@@ -39,6 +41,7 @@ function renderTooltip(
 	params: unknown,
 	lookup: Map<string, TooltipInfo>,
 	unit: string,
+	locale: Locale,
 ): string {
 	const list = Array.isArray(params)
 		? (params as { axisValue?: string | number }[])
@@ -49,19 +52,22 @@ function renderTooltip(
 	if (!info) return "";
 	const eventHtml =
 		info.eventLabels.length > 0
-			? `<div class="tt-event">${info.eventLabels.map(escapeHtml).join(" · ")}</div>`
+			? `<div class="tt-event">${info.eventLabels.map(escapeHtml).join(" | ")}</div>`
 			: "";
-	const head = `<div class="tt-date">${escapeHtml(formatDate(ts, "long"))}</div>${eventHtml}`;
+	const head = `<div class="tt-date">${escapeHtml(formatDate(ts, "long", locale))}</div><div class="tt-unit">${escapeHtml(formatUnitLabel(unit, locale))}</div>${eventHtml}`;
 	if (info.kind === "obs" && info.value !== undefined) {
-		return `<div class="tt-card">${head}<div class="tt-row"><span>Observasi</span><strong>${escapeHtml(formatValue(info.value, unit))}</strong></div></div>`;
+		return `<div class="tt-card">${head}<div class="tt-row"><span>${t(locale, "chart.tooltipObservation")}</span><strong>${escapeHtml(formatValue(info.value, unit, locale))}</strong></div></div>`;
 	}
 	const point = info.forecast;
 	if (!point) return "";
+	const forecastLabel = t(locale, "chart.tooltipForecast", {
+		horizon: point.horizon,
+	});
 	return `<div class="tt-card">${head}
-<div class="tt-kind">Proyeksi · langkah +${point.horizon}</div>
-<div class="tt-row"><span>Median (q50)</span><strong>${escapeHtml(formatValue(point.q50, unit))}</strong></div>
-<div class="tt-row"><span>Rentang 80% (q10–q90)</span><span>${escapeHtml(formatValue(point.q10, unit))} – ${escapeHtml(formatValue(point.q90, unit))}</span></div>
-<div class="tt-row"><span>Rentang 40% (q30–q70)</span><span>${escapeHtml(formatValue(point.q30, unit))} – ${escapeHtml(formatValue(point.q70, unit))}</span></div>
+<div class="tt-kind">${forecastLabel}</div>
+<div class="tt-row"><span>${t(locale, "chart.tooltipMedian")}</span><strong>${escapeHtml(formatValue(point.q50, unit, locale))}</strong></div>
+<div class="tt-row"><span>${t(locale, "chart.tooltipRange80")}</span><span>${escapeHtml(formatValue(point.q10, unit, locale))} - ${escapeHtml(formatValue(point.q90, unit, locale))}</span></div>
+<div class="tt-row"><span>${t(locale, "chart.tooltipRange40")}</span><span>${escapeHtml(formatValue(point.q30, unit, locale))} - ${escapeHtml(formatValue(point.q70, unit, locale))}</span></div>
 </div>`;
 }
 
@@ -81,6 +87,7 @@ export function buildChartModel(
 	bundle: SeriesBundle,
 	events: CalendarEvent[],
 	accent: string,
+	locale: Locale = "id",
 ): ChartModel {
 	const { meta, observations, forecast } = bundle;
 	if (observations.length === 0) {
@@ -91,10 +98,10 @@ export function buildChartModel(
 					left: "center",
 					top: "middle",
 					style: {
-						text: "Belum ada observasi untuk seri ini",
-						fill: "#93a297",
-						fontFamily: "Instrument Sans, sans-serif",
-						fontSize: 14,
+						text: t(locale, "chart.empty"),
+						fill: "#a3a3a3",
+						fontFamily: "Instrument Sans Variable, sans-serif",
+						fontSize: 13,
 					},
 				},
 			},
@@ -208,7 +215,7 @@ export function buildChartModel(
 			xAxis: bucket,
 			label: { show: false },
 			lineStyle: {
-				color: "rgba(242, 181, 68, 0.32)",
+				color: "rgba(255, 176, 0, 0.26)",
 				type: "dashed",
 				width: 1,
 			},
@@ -219,11 +226,12 @@ export function buildChartModel(
 			xAxis: forecast[0].ts,
 			label: {
 				show: true,
-				formatter: "proyeksi",
+				formatter: t(locale, "chart.forecastSeries"),
 				position: "insideEndTop",
 				color: accent,
 				fontFamily: "IBM Plex Mono, monospace",
-				fontSize: 9,
+				fontSize: 11,
+				rotate: 0,
 				padding: [0, 0, 2, 0],
 			},
 			lineStyle: { color: hexToRgba(accent, 0.45), type: "solid", width: 1 },
@@ -241,23 +249,23 @@ export function buildChartModel(
 	const tickStyle = axisTickStyle(meta.frequency, totalSpanDays);
 
 	const option: EChartsCoreOption = {
-		animationDuration: 480,
-		animationDurationUpdate: 260,
-		animationEasing: "cubicOut",
-		grid: { left: 56, right: 18, top: 28, bottom: 60 },
+		animation: false,
+		animationDuration: 0,
+		animationDurationUpdate: 0,
+		grid: { left: 52, right: 16, top: 24, bottom: 28 },
 		xAxis: {
 			type: "category",
 			data: dates,
 			boundaryGap: false,
-			axisLine: { lineStyle: { color: "#24352c" } },
+			axisLine: { lineStyle: { color: "#262626" } },
 			axisTick: { show: false },
 			axisLabel: {
-				color: "#86988c",
+				color: "#a3a3a3",
 				fontFamily: "IBM Plex Mono, monospace",
-				fontSize: 10,
+				fontSize: 11,
 				hideOverlap: true,
-				margin: 12,
-				formatter: (value: string) => formatDate(value, tickStyle),
+				margin: 10,
+				formatter: (value: string) => formatDate(value, tickStyle, locale),
 			},
 			splitLine: { show: false },
 		},
@@ -267,30 +275,31 @@ export function buildChartModel(
 			axisLine: { show: false },
 			axisTick: { show: false },
 			axisLabel: {
-				color: "#86988c",
+				color: "#a3a3a3",
 				fontFamily: "IBM Plex Mono, monospace",
-				fontSize: 10,
-				formatter: (value: number) => formatCompact(value),
+				fontSize: 11,
+				formatter: (value: number) => formatCompact(value, locale),
 			},
 			splitLine: {
-				lineStyle: { color: "rgba(36, 53, 44, 0.65)", type: "dashed" },
+				lineStyle: { color: "rgba(255, 255, 255, 0.07)", type: "solid" },
 			},
 		},
 		tooltip: {
 			trigger: "axis",
-			className: "fmcg-tooltip",
+			className: "open-fmcg-tooltip",
 			confine: true,
-			backgroundColor: "#0c1410",
-			borderColor: "#2b3d33",
+			backgroundColor: "#000000",
+			borderColor: "#262626",
 			borderWidth: 1,
 			padding: 0,
 			transitionDuration: 0,
+			extraCssText: "border-radius: 2px; box-shadow: none;",
 			axisPointer: {
 				type: "line",
-				lineStyle: { color: "#3b5144", width: 1, type: "dashed" },
+				lineStyle: { color: "#3d3d3d", width: 1, type: "solid" },
 			},
 			formatter: (params: unknown) =>
-				renderTooltip(params, tooltipByDate, meta.unit),
+				renderTooltip(params, tooltipByDate, meta.unit, locale),
 		},
 		dataZoom: [
 			{
@@ -301,32 +310,6 @@ export function buildChartModel(
 				zoomOnMouseWheel: true,
 				moveOnMouseMove: true,
 				moveOnMouseWheel: false,
-			},
-			{
-				type: "slider",
-				start: 0,
-				end: 100,
-				height: 20,
-				bottom: 8,
-				borderColor: "transparent",
-				backgroundColor: "rgba(13, 20, 17, 0.85)",
-				fillerColor: hexToRgba(accent, 0.14),
-				handleStyle: { color: accent, borderColor: accent },
-				moveHandleStyle: { color: accent },
-				dataBackground: {
-					lineStyle: { color: "#2a3c32" },
-					areaStyle: { color: "rgba(42, 60, 50, 0.35)" },
-				},
-				selectedDataBackground: {
-					lineStyle: { color: accent, opacity: 0.6 },
-					areaStyle: { color: hexToRgba(accent, 0.14) },
-				},
-				textStyle: {
-					color: "#7e9084",
-					fontFamily: "IBM Plex Mono, monospace",
-					fontSize: 9,
-				},
-				brushSelect: false,
 			},
 		],
 		series: [
@@ -350,7 +333,7 @@ export function buildChartModel(
 				symbol: "none",
 				silent: true,
 				lineStyle: { opacity: 0 },
-				areaStyle: { color: hexToRgba(accent, 0.12) },
+				areaStyle: { color: hexToRgba(accent, 0.1) },
 				emphasis: { disabled: true },
 				z: 1,
 			},
@@ -374,7 +357,7 @@ export function buildChartModel(
 				symbol: "none",
 				silent: true,
 				lineStyle: { opacity: 0 },
-				areaStyle: { color: hexToRgba(accent, 0.2) },
+				areaStyle: { color: hexToRgba(accent, 0.16) },
 				emphasis: { disabled: true },
 				z: 2,
 			},
@@ -384,37 +367,24 @@ export function buildChartModel(
 				data: obsData,
 				symbol: "none",
 				sampling: "lttb",
-				lineStyle: { color: "#f1ecdd", width: 2 },
-				itemStyle: { color: "#f1ecdd" },
-				areaStyle: {
-					color: {
-						type: "linear",
-						x: 0,
-						y: 0,
-						x2: 0,
-						y2: 1,
-						colorStops: [
-							{ offset: 0, color: "rgba(241, 236, 221, 0.08)" },
-							{ offset: 1, color: "rgba(241, 236, 221, 0)" },
-						],
-					},
-				},
+				lineStyle: { color: "#ffffff", width: 1.5 },
+				itemStyle: { color: "#ffffff" },
 				z: 4,
 				markPoint: {
 					silent: true,
 					symbol: "circle",
-					symbolSize: 9,
-					itemStyle: { color: "#f1ecdd", borderColor: accent, borderWidth: 2 },
+					symbolSize: 8,
+					itemStyle: { color: "#ffffff", borderColor: accent, borderWidth: 2 },
 					label: { show: false },
 					data: [{ coord: [lastObs.ts, lastObs.value] }],
 				},
 			},
 			{
-				name: "proyeksi",
+				name: t(locale, "chart.forecastSeries"),
 				type: "line",
 				data: median,
 				symbol: "none",
-				lineStyle: { color: accent, width: 2.2, type: "dashed" },
+				lineStyle: { color: accent, width: 2, type: "dashed" },
 				itemStyle: { color: accent },
 				z: 5,
 				markLine: {

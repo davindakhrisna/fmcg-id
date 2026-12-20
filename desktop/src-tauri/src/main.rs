@@ -1,25 +1,49 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::io::Read;
+mod cloudflare;
+
+use std::fs;
+use std::io::{BufWriter, Read, Write};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Utc;
 use duckdb::Connection;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tauri::Manager;
 
+const DEFAULT_MODEL_FILENAME: &str = "timesfm3-mixed_int8_16of20-c128-h64.onnx";
+const EXPECTED_MODEL_SIZE: u64 = 533_522_942;
+const EXPECTED_MODEL_SHA256: &str =
+    "5e928550a1782478ab5af575a247c18a3444dc9d71743f91f9fb3ff27d59353e";
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
 const FORECAST_TIMEOUT: Duration = Duration::from_secs(300);
+const MODEL_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(1800);
+const SETUP_TIMEOUT: Duration = Duration::from_secs(300);
 const PUSH_TIMEOUT: Duration = Duration::from_secs(90);
 const SYNC_OBSERVATION_CHUNK: usize = 500;
 const SYNC_FORECAST_CHUNK: usize = 200;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 static FORECAST_RUNNING: AtomicBool = AtomicBool::new(false);
 static PUSH_RUNNING: AtomicBool = AtomicBool::new(false);
+static SETUP_RUNNING: AtomicBool = AtomicBool::new(false);
+struct ModelCheckCache {
+    path: PathBuf,
+    size: u64,
+    modified: Option<SystemTime>,
+    valid: bool,
+}
+static MODEL_CHECK_CACHE: Mutex<Option<ModelCheckCache>> = Mutex::new(None);
+static SESSION_API_TOKEN: Mutex<Option<String>> = Mutex::new(None);
+static MODEL_DOWNLOADING: AtomicBool = AtomicBool::new(false);
 
 struct BusyGuard(&'static AtomicBool);
 
@@ -48,6 +72,7 @@ struct SeriesRow {
     source: String,
     category: String,
     updated_at: String,
+    calendar: String,
 }
 
 #[derive(Serialize)]
@@ -100,7 +125,7 @@ struct DataBundle {
 }
 
 fn repo_root() -> PathBuf {
-    if let Ok(root) = std::env::var("FMCG_ROOT") {
+    if let Ok(root) = std::env::var("OPEN_FMCG_ROOT") {
         return PathBuf::from(root);
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -110,35 +135,190 @@ fn repo_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct RuntimeConfig {
+    #[serde(default)]
+    sync_url: Option<String>,
+    #[serde(default)]
+    sync_token: Option<String>,
+    #[serde(default)]
+    owner_password: Option<String>,
+    #[serde(default)]
+    account_id: Option<String>,
+    #[serde(default)]
+    database_id: Option<String>,
+    #[serde(default)]
+    script_name: Option<String>,
+    #[serde(default)]
+    subdomain: Option<String>,
+    #[serde(default)]
+    desktop_id: Option<String>,
+    #[serde(default, skip_serializing)]
+    cloudflare_api_token: Option<String>,
+}
+
+fn data_dir() -> Option<PathBuf> {
+    std::env::var_os("OPEN_FMCG_DATA_DIR").map(PathBuf::from)
+}
+
+fn config_path() -> PathBuf {
+    if let Ok(path) = std::env::var("OPEN_FMCG_CONFIG_PATH") {
+        return PathBuf::from(path);
+    }
+    if let Some(root) = data_dir() {
+        return root.join("config.json");
+    }
+    repo_root().join(".cache").join("config.json")
+}
+
+fn load_config() -> RuntimeConfig {
+    let mut config = fs::read_to_string(config_path())
+        .ok()
+        .and_then(|text| serde_json::from_str::<RuntimeConfig>(&text).ok())
+        .unwrap_or_default();
+    if let Some(token) = config.cloudflare_api_token.take() {
+        if let Ok(mut guard) = SESSION_API_TOKEN.lock() {
+            if guard.is_none() {
+                *guard = Some(token);
+            }
+        }
+        let _ = save_config(&config);
+    }
+    config
+}
+
+fn save_config(config: &RuntimeConfig) -> Result<(), String> {
+    let path = config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("gagal membuat direktori konfigurasi: {error}"))?;
+    }
+    let text = serde_json::to_string_pretty(config)
+        .map_err(|error| format!("gagal serialisasi konfigurasi: {error}"))?;
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, text).map_err(|error| format!("gagal menulis konfigurasi: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let permissions = fs::Permissions::from_mode(0o600);
+        let _ = fs::set_permissions(&temp, permissions);
+    }
+    fs::rename(&temp, &path).map_err(|error| format!("gagal menyimpan konfigurasi: {error}"))
+}
+
 fn db_path() -> PathBuf {
-    std::env::var("FMCG_DB_PATH")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| repo_root().join("desktop").join("data").join("fmcg.duckdb"))
+    if let Ok(path) = std::env::var("OPEN_FMCG_DB_PATH") {
+        return PathBuf::from(path);
+    }
+    if let Some(root) = data_dir() {
+        return root.join("open-fmcg.duckdb");
+    }
+    repo_root()
+        .join("desktop")
+        .join("data")
+        .join("open-fmcg.duckdb")
 }
 
 fn desktop_id() -> String {
-    std::env::var("FMCG_DESKTOP_ID").unwrap_or_else(|_| "desktop-lokal".to_string())
+    if let Ok(value) = std::env::var("OPEN_FMCG_DESKTOP_ID") {
+        if !value.trim().is_empty() {
+            return value;
+        }
+    }
+    let mut config = load_config();
+    if let Some(value) = config
+        .desktop_id
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+    {
+        return value;
+    }
+    let generated = format!(
+        "desktop-{}",
+        cloudflare::random_hex(8).unwrap_or_else(|_| "lokal".to_string())
+    );
+    config.desktop_id = Some(generated.clone());
+    let _ = save_config(&config);
+    generated
 }
 
 fn sync_url() -> String {
-    std::env::var("FMCG_SYNC_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:8787".to_string())
+    if let Ok(url) = std::env::var("OPEN_FMCG_SYNC_URL") {
+        return url.trim_end_matches('/').to_string();
+    }
+    load_config()
+        .sync_url
+        .filter(|url| !url.is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:8787".to_string())
         .trim_end_matches('/')
         .to_string()
 }
 
+fn sync_token() -> Result<String, String> {
+    if let Ok(token) = std::env::var("OPEN_FMCG_SYNC_TOKEN") {
+        if !token.is_empty() {
+            return Ok(token);
+        }
+    }
+    load_config()
+        .sync_token
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| "Worker cloud belum dikonfigurasi (SYNC_TOKEN belum ada)".to_string())
+}
+
 fn model_path() -> PathBuf {
-    if let Ok(path) = std::env::var("FMCG_ONNX_MODEL") {
+    if let Ok(path) = std::env::var("OPEN_FMCG_ONNX_MODEL") {
         return PathBuf::from(path);
+    }
+    if let Some(root) = data_dir() {
+        return root.join("models").join(DEFAULT_MODEL_FILENAME);
     }
     repo_root()
         .join(".cache")
         .join("models")
-        .join("timesfm3-mixed_int8_16of20-c128-h64.onnx")
+        .join(DEFAULT_MODEL_FILENAME)
 }
 
 fn uv_binary() -> String {
-    std::env::var("FMCG_UV").unwrap_or_else(|_| "uv".to_string())
+    std::env::var("OPEN_FMCG_UV").unwrap_or_else(|_| "uv".to_string())
+}
+
+fn bundled_sidecar() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("OPEN_FMCG_SIDECAR_BIN") {
+        let candidate = PathBuf::from(path);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let exe = std::env::current_exe().ok()?;
+    let name = if cfg!(windows) {
+        "open-fmcg-sidecar.exe"
+    } else {
+        "open-fmcg-sidecar"
+    };
+    let candidate = exe.parent()?.join(name);
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+fn sidecar_command(subcommand: &str) -> Command {
+    if let Some(binary) = bundled_sidecar() {
+        let mut command = Command::new(binary);
+        command.arg(subcommand);
+        return command;
+    }
+    let root = repo_root();
+    let mut command = Command::new(uv_binary());
+    command
+        .arg("run")
+        .arg("--project")
+        .arg(root.join("sidecar"))
+        .arg(format!("open-fmcg-{subcommand}"))
+        .current_dir(&root);
+    command
 }
 
 fn utc_now_iso() -> String {
@@ -148,7 +328,7 @@ fn utc_now_iso() -> String {
 fn query_bundle(conn: &Connection) -> Result<DataBundle, String> {
     let mut series_stmt = conn
         .prepare(
-            "SELECT id, lens, frequency, title, unit, source, category, updated_at \
+            "SELECT id, lens, frequency, title, unit, source, category, updated_at, calendar \
              FROM series ORDER BY lens, category, id",
         )
         .map_err(|error| format!("query series failed: {error}"))?;
@@ -163,6 +343,7 @@ fn query_bundle(conn: &Connection) -> Result<DataBundle, String> {
                 source: row.get(5)?,
                 category: row.get(6)?,
                 updated_at: row.get(7)?,
+                calendar: row.get(8)?,
             })
         })
         .map_err(|error| format!("read series failed: {error}"))?
@@ -226,9 +407,7 @@ fn query_bundle(conn: &Connection) -> Result<DataBundle, String> {
 
 fn query_events(conn: &Connection) -> Result<Vec<EventRow>, String> {
     let mut stmt = conn
-        .prepare(
-            "SELECT CAST(ts AS VARCHAR), kind, label FROM calendar_events ORDER BY ts, kind",
-        )
+        .prepare("SELECT CAST(ts AS VARCHAR), kind, label FROM calendar_events ORDER BY ts, kind")
         .map_err(|error| format!("query calendar_events failed: {error}"))?;
     let events = stmt
         .query_map([], |row| {
@@ -248,7 +427,7 @@ fn open_db() -> Result<Connection, String> {
     let path = db_path();
     if !path.is_file() {
         return Err(format!(
-            "DuckDB belum ada di {}. Jalankan `uv run --project sidecar fmcg-seed` dulu.",
+            "DuckDB belum ada di {}. Jalankan `uv run --project sidecar open-fmcg-seed` dulu.",
             path.display()
         ));
     }
@@ -296,11 +475,7 @@ fn compact_bundle_for_cloud(bundle: DataBundle) -> DataBundle {
     }
 }
 
-fn build_start_payload(
-    bundle: &DataBundle,
-    desktop_id: &str,
-    generated_at: &str,
-) -> Value {
+fn build_start_payload(bundle: &DataBundle, desktop_id: &str, generated_at: &str) -> Value {
     json!({
         "snapshot_version": 1,
         "generated_at": generated_at,
@@ -348,6 +523,131 @@ fn post_json(
     }
 }
 
+#[cfg(windows)]
+fn hide_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console(_command: &mut Command) {}
+
+fn file_sha256_hex(path: &Path) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 1024 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => hasher.update(&buffer[..count]),
+            Err(_) => return None,
+        }
+    }
+    let digest = hasher.finalize();
+    Some(
+        digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>(),
+    )
+}
+
+fn model_is_valid(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() != EXPECTED_MODEL_SIZE {
+        return false;
+    }
+    let modified = metadata.modified().ok();
+    if let Ok(cache) = MODEL_CHECK_CACHE.lock() {
+        if let Some(entry) = cache.as_ref() {
+            if entry.path == path && entry.size == metadata.len() && entry.modified == modified {
+                return entry.valid;
+            }
+        }
+    }
+    let valid = file_sha256_hex(path)
+        .is_some_and(|digest| digest == EXPECTED_MODEL_SHA256);
+    if let Ok(mut cache) = MODEL_CHECK_CACHE.lock() {
+        *cache = Some(ModelCheckCache {
+            path: path.to_path_buf(),
+            size: metadata.len(),
+            modified,
+            valid,
+        });
+    }
+    valid
+}
+
+fn model_present() -> bool {
+    let path = model_path();
+    if path.file_name().and_then(|name| name.to_str()) == Some(DEFAULT_MODEL_FILENAME) {
+        model_is_valid(&path)
+    } else {
+        path.is_file()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DatabaseHealth {
+    Healthy,
+    Missing,
+    Corrupt(String),
+    Unavailable(String),
+}
+
+fn classify_database_error(message: &str) -> DatabaseHealth {
+    let lower = message.to_lowercase();
+    if lower.contains("lock")
+        || lower.contains("permission")
+        || lower.contains("access denied")
+        || lower.contains("busy")
+        || lower.contains("temporarily")
+        || lower.contains("simultaneously")
+        || lower.contains("no such file")
+    {
+        return DatabaseHealth::Unavailable(message.to_string());
+    }
+    if lower.contains("not a valid duckdb")
+        || lower.contains("corrupt")
+        || lower.contains("invalid")
+        || lower.contains("checksum")
+        || lower.contains("malformed")
+        || lower.contains("serialization")
+        || lower.contains("failed to read")
+    {
+        return DatabaseHealth::Corrupt(message.to_string());
+    }
+    DatabaseHealth::Unavailable(message.to_string())
+}
+
+fn database_health(path: &Path) -> DatabaseHealth {
+    if !path.is_file() {
+        return DatabaseHealth::Missing;
+    }
+    let config = match duckdb::Config::default().access_mode(duckdb::AccessMode::ReadOnly) {
+        Ok(config) => config,
+        Err(error) => return DatabaseHealth::Unavailable(error.to_string()),
+    };
+    let conn = match Connection::open_with_flags(path, config) {
+        Ok(conn) => conn,
+        Err(error) => return classify_database_error(&error.to_string()),
+    };
+    let schema_queries = [
+        "SELECT id, lens, frequency, title, unit, source, category, updated_at FROM series LIMIT 0",
+        "SELECT series_id, CAST(ts AS VARCHAR), value FROM observations LIMIT 0",
+        "SELECT series_id, CAST(ts AS VARCHAR), horizon, q10, q20, q30, q40, q50, q60, q70, q80, q90, model, generated_at FROM forecasts LIMIT 0",
+        "SELECT CAST(ts AS VARCHAR), kind, label FROM calendar_events LIMIT 0",
+    ];
+    for query in schema_queries {
+        if let Err(error) = conn.prepare(query) {
+            return DatabaseHealth::Corrupt(error.to_string());
+        }
+    }
+    DatabaseHealth::Healthy
+}
+
 #[cfg(unix)]
 fn terminate_child(child: &mut Child) {
     let pid = child.id() as i32;
@@ -360,7 +660,17 @@ fn terminate_child(child: &mut Child) {
     let _ = child.kill();
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn terminate_child(child: &mut Child) {
+    let pid = child.id().to_string();
+    let mut taskkill = Command::new("taskkill");
+    taskkill.args(["/PID", &pid, "/T", "/F"]);
+    hide_console(&mut taskkill);
+    let _ = taskkill.output();
+    let _ = child.kill();
+}
+
+#[cfg(not(any(unix, windows)))]
 fn terminate_child(child: &mut Child) {
     let _ = child.kill();
 }
@@ -373,6 +683,7 @@ enum WaitOutcome {
 
 fn run_with_timeout(mut command: Command, timeout: Duration) -> Result<Output, String> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    hide_console(&mut command);
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command
@@ -408,9 +719,7 @@ fn run_with_timeout(mut command: Command, timeout: Duration) -> Result<Output, S
             Err(error) => {
                 terminate_child(&mut child);
                 let _ = child.wait();
-                break WaitOutcome::Failed(format!(
-                    "gagal memantau proses sidecar: {error}"
-                ));
+                break WaitOutcome::Failed(format!("gagal memantau proses sidecar: {error}"));
             }
         }
     };
@@ -452,14 +761,352 @@ fn get_dashboard() -> Result<Dashboard, String> {
 }
 
 #[tauri::command]
-fn get_app_info() -> Value {
+fn get_app_info(app: tauri::AppHandle) -> Value {
+    let config = load_config();
+    let cloud_configured = std::env::var("OPEN_FMCG_SYNC_TOKEN")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| config.sync_token.clone().filter(|value| !value.is_empty()))
+        .is_some();
+    let sync_base = sync_url();
+    let api_token_saved = SESSION_API_TOKEN
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .is_some_and(|value| !value.is_empty());
     json!({
+        "version": app.package_info().version.to_string(),
         "db_path": db_path().display().to_string(),
-        "sync_url": sync_url(),
+        "db_present": matches!(
+            database_health(&db_path()),
+            DatabaseHealth::Healthy | DatabaseHealth::Unavailable(_)
+        ),
+        "sync_url": sync_base,
+        "cloud_configured": cloud_configured,
+        "mcp_url": format!("{sync_base}/mcp"),
+        "oauth_url": format!("{sync_base}/oauth/authorize"),
+        "owner_password": config.owner_password,
+        "account_id": config.account_id,
+        "database_id": config.database_id,
+        "script_name": config.script_name,
+        "subdomain": config.subdomain,
+        "api_token_saved": api_token_saved,
         "model_path": model_path().display().to_string(),
-        "model_present": model_path().is_file(),
+        "model_present": model_present(),
         "desktop_id": desktop_id(),
+        "sidecar_bundled": bundled_sidecar().is_some(),
     })
+}
+
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("URL harus diawali http:// atau https://".to_string());
+    }
+    if url.chars().any(char::is_control) {
+        return Err("URL mengandung karakter kontrol".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = Command::new("rundll32");
+        command.args(["url.dll,FileProtocolHandler", trimmed]);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg(trimmed);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut command = Command::new("xdg-open");
+        command.arg(trimmed);
+        command
+    };
+    hide_console(&mut command);
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("gagal membuka browser: {error}"))
+}
+
+#[tauri::command]
+async fn bootstrap_data() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = BusyGuard::acquire(&SETUP_RUNNING, "Setup data")?;
+        let path = db_path();
+        let mut backup_path = None;
+        let mut created = true;
+        match database_health(&path) {
+            DatabaseHealth::Healthy => {
+                created = false;
+            }
+            DatabaseHealth::Unavailable(message) => {
+                return Err(format!(
+                    "database di {} sedang dipakai atau tidak bisa dibaca: {message}",
+                    path.display()
+                ));
+            }
+            DatabaseHealth::Corrupt(message) => {
+                let backup = path.with_extension(format!("corrupt-{}.duckdb", Utc::now().timestamp()));
+                fs::rename(&path, &backup).map_err(|error| {
+                    format!(
+                        "database rusak di {} ({message}) dan gagal dipindahkan ke {}: {error}",
+                        path.display(),
+                        backup.display()
+                    )
+                })?;
+                backup_path = Some(backup.display().to_string());
+            }
+            DatabaseHealth::Missing => {}
+        }
+        let mut command = sidecar_command("init");
+        command.arg("--db").arg(&path).arg("--purge-sample");
+        let output = run_with_timeout(command, SETUP_TIMEOUT)?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("init data gagal: {}", stderr.trim()));
+        }
+        Ok(json!({
+            "created": created,
+            "db_path": path.display().to_string(),
+            "backup_path": backup_path,
+        }))
+    })
+    .await
+    .map_err(|error| format!("task bootstrap gagal: {error}"))?
+}
+
+#[derive(Serialize)]
+struct ModelDownloadStatus {
+    downloading: bool,
+    bytes: u64,
+    total: u64,
+    model_path: String,
+}
+
+fn incomplete_download_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            total += incomplete_download_bytes(&path);
+        } else if let Some(name) = path.file_name().and_then(|value| value.to_str()) {
+            if name.ends_with(".incomplete") || name.ends_with(".part") {
+                total += fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+            }
+        }
+    }
+    total
+}
+
+fn model_download_status() -> ModelDownloadStatus {
+    let target = model_path();
+    let bytes = if target.is_file() {
+        fs::metadata(&target).map(|meta| meta.len()).unwrap_or(0)
+    } else {
+        target
+            .parent()
+            .map(|parent| incomplete_download_bytes(&parent.join(".cache").join("huggingface")))
+            .unwrap_or(0)
+    };
+    ModelDownloadStatus {
+        downloading: MODEL_DOWNLOADING.load(Ordering::SeqCst),
+        bytes,
+        total: EXPECTED_MODEL_SIZE,
+        model_path: target.display().to_string(),
+    }
+}
+
+#[tauri::command]
+fn get_model_download_status() -> ModelDownloadStatus {
+    model_download_status()
+}
+
+#[tauri::command]
+async fn fetch_model() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = BusyGuard::acquire(&SETUP_RUNNING, "Unduh model")?;
+        MODEL_DOWNLOADING.store(true, Ordering::SeqCst);
+        let outcome = (|| -> Result<Value, String> {
+            let target = model_path();
+            if model_present() {
+                return Ok(json!({ "downloaded": false, "model_path": target.display().to_string() }));
+            }
+            if target.is_file() {
+                let backup =
+                    target.with_extension(format!("corrupt-{}.onnx", Utc::now().timestamp()));
+                fs::rename(&target, &backup).map_err(|error| {
+                    format!(
+                        "model rusak di {} dan gagal dipindahkan ke {}: {error}",
+                        target.display(),
+                        backup.display()
+                    )
+                })?;
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("gagal membuat direktori model: {error}"))?;
+            }
+            let mut command = sidecar_command("fetch-model");
+            command.arg("--out").arg(&target);
+            let output = run_with_timeout(command, MODEL_DOWNLOAD_TIMEOUT)?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(format!("unduh model gagal: {}", stderr.trim()));
+            }
+            if !model_present() {
+                return Err("model hasil unduhan gagal verifikasi ukuran atau SHA-256".to_string());
+            }
+            Ok(json!({ "downloaded": true, "model_path": target.display().to_string() }))
+        })();
+        MODEL_DOWNLOADING.store(false, Ordering::SeqCst);
+        outcome
+    })
+    .await
+    .map_err(|error| format!("task unduh model gagal: {error}"))?
+}
+
+fn provision_cloud(
+    api_token: &str,
+    account_id: Option<&str>,
+    subdomain: Option<&str>,
+    reuse_saved_account: bool,
+) -> Result<Value, String> {
+    let existing = load_config();
+    let env_sync_token = std::env::var("OPEN_FMCG_SYNC_TOKEN")
+        .ok()
+        .filter(|value| !value.is_empty());
+    let sync_token = match env_sync_token
+        .or_else(|| existing.sync_token.clone().filter(|value| !value.is_empty()))
+    {
+        Some(value) => value,
+        None => cloudflare::random_hex(24)?,
+    };
+    let owner_password = match existing
+        .owner_password
+        .clone()
+        .filter(|value| !value.is_empty())
+    {
+        Some(value) => value,
+        None => cloudflare::random_hex(12)?,
+    };
+    let script_name = existing
+        .script_name
+        .clone()
+        .unwrap_or_else(|| "open-fmcg".to_string());
+    let explicit_account = account_id.map(str::trim).filter(|value| !value.is_empty());
+    let saved_account = if reuse_saved_account {
+        existing
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    } else {
+        None
+    };
+    let result = cloudflare::provision_worker(&cloudflare::ProvisionRequest {
+        api_token,
+        account_id: explicit_account.or(saved_account),
+        subdomain,
+        script_name: &script_name,
+        desktop_id: &desktop_id(),
+        sync_token: &sync_token,
+        owner_password: &owner_password,
+    })?;
+    if let Ok(mut guard) = SESSION_API_TOKEN.lock() {
+        *guard = Some(api_token.trim().to_string());
+    }
+    let config = RuntimeConfig {
+        sync_url: Some(result.sync_url.clone()),
+        sync_token: Some(sync_token),
+        owner_password: Some(owner_password.clone()),
+        account_id: Some(result.account_id.clone()),
+        database_id: Some(result.database_id.clone()),
+        script_name: Some(result.script_name.clone()),
+        subdomain: Some(result.subdomain.clone()),
+        desktop_id: Some(desktop_id()),
+        cloudflare_api_token: None,
+    };
+    save_config(&config)?;
+    std::env::remove_var("OPEN_FMCG_SYNC_URL");
+    std::env::remove_var("OPEN_FMCG_SYNC_TOKEN");
+    Ok(json!({
+        "ok": true,
+        "sync_url": result.sync_url,
+        "mcp_url": format!("{}/mcp", result.sync_url),
+        "oauth_url": format!("{}/oauth/authorize", result.sync_url),
+        "owner_password": owner_password,
+        "account_id": result.account_id,
+        "database_id": result.database_id,
+        "script_name": result.script_name,
+        "subdomain": result.subdomain,
+    }))
+}
+
+#[tauri::command]
+async fn cloud_setup(
+    api_token: String,
+    account_id: Option<String>,
+    subdomain: Option<String>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = BusyGuard::acquire(&SETUP_RUNNING, "Setup cloud")?;
+        provision_cloud(
+            api_token.trim(),
+            account_id.as_deref(),
+            subdomain.as_deref(),
+            false,
+        )
+    })
+    .await
+    .map_err(|error| format!("task setup cloud gagal: {error}"))?
+}
+
+#[tauri::command]
+async fn cloud_redeploy() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = BusyGuard::acquire(&SETUP_RUNNING, "Setup cloud")?;
+        let _ = load_config();
+        let token = std::env::var("OPEN_FMCG_CLOUDFLARE_API_TOKEN")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                SESSION_API_TOKEN
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.clone())
+                    .filter(|value| !value.trim().is_empty())
+            })
+            .ok_or_else(|| {
+                "Cloudflare API token tidak disimpan di disk. Jalankan Setup ulang untuk memasukkan token lagi.".to_string()
+            })?;
+        provision_cloud(&token, None, None, true)
+    })
+    .await
+    .map_err(|error| format!("task redeploy cloud gagal: {error}"))?
+}
+
+#[tauri::command]
+async fn cloud_disconnect() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = BusyGuard::acquire(&SETUP_RUNNING, "Setup cloud")?;
+        if let Ok(mut guard) = SESSION_API_TOKEN.lock() {
+            *guard = None;
+        }
+        let config = RuntimeConfig {
+            desktop_id: Some(desktop_id()),
+            ..RuntimeConfig::default()
+        };
+        save_config(&config)
+    })
+    .await
+    .map_err(|error| format!("task disconnect cloud gagal: {error}"))?
 }
 
 #[tauri::command]
@@ -483,18 +1130,12 @@ async fn get_cloud_status() -> Result<Value, String> {
 async fn run_forecast(series_ids: Option<Vec<String>>) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = BusyGuard::acquire(&FORECAST_RUNNING, "Forecast")?;
-        let root = repo_root();
-        let mut command = Command::new(uv_binary());
+        let mut command = sidecar_command("forecast");
         command
-            .arg("run")
-            .arg("--project")
-            .arg(root.join("sidecar"))
-            .arg("fmcg-forecast")
             .arg("--db")
             .arg(db_path())
             .arg("--model")
-            .arg(model_path())
-            .current_dir(&root);
+            .arg(model_path());
         if let Some(ids) = series_ids {
             for id in ids {
                 command.arg("--series").arg(id);
@@ -517,8 +1158,7 @@ async fn run_forecast(series_ids: Option<Vec<String>>) -> Result<Value, String> 
 async fn push_snapshot() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = BusyGuard::acquire(&PUSH_RUNNING, "Push snapshot")?;
-        let token = std::env::var("FMCG_SYNC_TOKEN")
-            .map_err(|_| "FMCG_SYNC_TOKEN belum diset di environment".to_string())?;
+        let token = sync_token()?;
         let base_url = sync_url();
         let bundle = compact_bundle_for_cloud({
             let conn = open_db()?;
@@ -581,17 +1221,332 @@ async fn push_snapshot() -> Result<Value, String> {
     .map_err(|error| format!("task push gagal: {error}"))?
 }
 
+fn sanitize_export_filename(filename: &str) -> Result<String, String> {
+    let trimmed = filename.trim();
+    if trimmed.is_empty() || trimmed.len() > 160 {
+        return Err("nama file ekspor tidak valid".to_string());
+    }
+    if trimmed.starts_with('.')
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.chars().any(|character| character.is_control())
+    {
+        return Err("nama file ekspor mengandung karakter terlarang".to_string());
+    }
+    let allowed = trimmed
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.'));
+    if !allowed {
+        return Err(
+            "nama file ekspor hanya boleh huruf, angka, titik, minus, dan garis bawah".to_string(),
+        );
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.ends_with(".csv") || lower.ends_with(".json")) {
+        return Err("ekspor hanya mendukung file .csv atau .json".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn unique_export_path(dir: &Path, filename: &str) -> PathBuf {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = Path::new(filename);
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("export");
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("csv");
+    for index in 1..=9_999 {
+        let next = dir.join(format!("{stem}-{index}.{extension}"));
+        if !next.exists() {
+            return next;
+        }
+    }
+    dir.join(format!("{stem}-{}.{extension}", std::process::id()))
+}
+
+fn export_directory(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .download_dir()
+        .or_else(|_| app.path().home_dir())
+        .map_err(|error| format!("gagal menentukan folder ekspor: {error}"))
+}
+
+fn csv_escape(value: &str, delimiter: char) -> String {
+    let mut text = value.to_string();
+    if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        text = format!("'{text}");
+    }
+    let needs_quote = text.contains('"')
+        || text.contains(delimiter)
+        || text.contains('\n')
+        || text.contains('\r');
+    if needs_quote {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text
+    }
+}
+
+fn csv_number(value: f64) -> String {
+    if value.is_finite() {
+        format!("{value}")
+    } else {
+        String::new()
+    }
+}
+
+fn write_csv_row(
+    writer: &mut impl Write,
+    fields: &[String],
+    delimiter: char,
+) -> Result<(), String> {
+    let delimiter = delimiter.to_string();
+    let line = fields.join(&delimiter);
+    writer
+        .write_all(line.as_bytes())
+        .and_then(|_| writer.write_all(b"\r\n"))
+        .map_err(|error| format!("gagal menulis ekspor: {error}"))
+}
+
+fn write_dashboard_csv(
+    conn: &Connection,
+    kind: &str,
+    delimiter: char,
+    writer: &mut impl Write,
+) -> Result<u64, String> {
+    writer
+        .write_all("\u{FEFF}".as_bytes())
+        .map_err(|error| format!("gagal menulis ekspor: {error}"))?;
+    let header: Vec<&str> = match kind {
+        "observations" => vec![
+            "series_id",
+            "lens",
+            "category",
+            "frequency",
+            "title",
+            "unit",
+            "source",
+            "ts",
+            "value",
+        ],
+        "forecasts" => vec![
+            "series_id",
+            "lens",
+            "category",
+            "frequency",
+            "title",
+            "unit",
+            "source",
+            "ts",
+            "horizon",
+            "q10",
+            "q20",
+            "q30",
+            "q40",
+            "q50",
+            "q60",
+            "q70",
+            "q80",
+            "q90",
+            "model",
+            "generated_at",
+        ],
+        _ => return Err(format!("jenis ekspor tidak dikenal: {kind}")),
+    };
+    write_csv_row(
+        writer,
+        &header.iter().map(|item| item.to_string()).collect::<Vec<_>>(),
+        delimiter,
+    )?;
+    let mut rows = 0u64;
+    match kind {
+        "observations" => {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.id, s.lens, s.category, s.frequency, s.title, s.unit, s.source, \
+                     CAST(o.ts AS VARCHAR), o.value FROM observations o \
+                     JOIN series s ON s.id = o.series_id \
+                     ORDER BY s.lens, s.category, s.id, o.ts",
+                )
+                .map_err(|error| format!("gagal membaca observasi: {error}"))?;
+            let mut result = stmt
+                .query([])
+                .map_err(|error| format!("gagal membaca observasi: {error}"))?;
+            while let Some(row) = result
+                .next()
+                .map_err(|error| format!("gagal membaca observasi: {error}"))?
+            {
+                let text = |index: usize| -> Result<String, String> {
+                    row.get::<_, Option<String>>(index)
+                        .map(|value| value.unwrap_or_default())
+                        .map_err(|error| format!("gagal membaca kolom: {error}"))
+                };
+                let fields = vec![
+                    csv_escape(&text(0)?, delimiter),
+                    csv_escape(&text(1)?, delimiter),
+                    csv_escape(&text(2)?, delimiter),
+                    csv_escape(&text(3)?, delimiter),
+                    csv_escape(&text(4)?, delimiter),
+                    csv_escape(&text(5)?, delimiter),
+                    csv_escape(&text(6)?, delimiter),
+                    csv_escape(&text(7)?, delimiter),
+                    csv_number(row.get::<_, f64>(8).unwrap_or(f64::NAN)),
+                ];
+                write_csv_row(writer, &fields, delimiter)?;
+                rows += 1;
+            }
+        }
+        "forecasts" => {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.id, s.lens, s.category, s.frequency, s.title, s.unit, s.source, \
+                     CAST(f.ts AS VARCHAR), f.horizon, f.q10, f.q20, f.q30, f.q40, f.q50, \
+                     f.q60, f.q70, f.q80, f.q90, f.model, f.generated_at \
+                     FROM forecasts f JOIN series s ON s.id = f.series_id \
+                     ORDER BY s.lens, s.category, s.id, f.ts",
+                )
+                .map_err(|error| format!("gagal membaca forecast: {error}"))?;
+            let mut result = stmt
+                .query([])
+                .map_err(|error| format!("gagal membaca forecast: {error}"))?;
+            while let Some(row) = result
+                .next()
+                .map_err(|error| format!("gagal membaca forecast: {error}"))?
+            {
+                let text = |index: usize| -> Result<String, String> {
+                    row.get::<_, Option<String>>(index)
+                        .map(|value| value.unwrap_or_default())
+                        .map_err(|error| format!("gagal membaca kolom: {error}"))
+                };
+                let mut fields = vec![
+                    csv_escape(&text(0)?, delimiter),
+                    csv_escape(&text(1)?, delimiter),
+                    csv_escape(&text(2)?, delimiter),
+                    csv_escape(&text(3)?, delimiter),
+                    csv_escape(&text(4)?, delimiter),
+                    csv_escape(&text(5)?, delimiter),
+                    csv_escape(&text(6)?, delimiter),
+                    csv_escape(&text(7)?, delimiter),
+                    row.get::<_, i32>(8).map(|value| value.to_string()).unwrap_or_default(),
+                ];
+                for index in 9..18 {
+                    fields.push(csv_number(row.get::<_, f64>(index).unwrap_or(f64::NAN)));
+                }
+                fields.push(csv_escape(&text(18)?, delimiter));
+                fields.push(csv_escape(&text(19)?, delimiter));
+                write_csv_row(writer, &fields, delimiter)?;
+                rows += 1;
+            }
+        }
+        _ => unreachable!(),
+    }
+    Ok(rows)
+}
+
+#[tauri::command]
+async fn export_dashboard_csv(
+    app: tauri::AppHandle,
+    kind: String,
+    filename: String,
+    delimiter: Option<String>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let delimiter = match delimiter.as_deref() {
+            Some(";") => ';',
+            _ => ',',
+        };
+        let safe_name = sanitize_export_filename(&filename)?;
+        let directory = export_directory(&app)?;
+        fs::create_dir_all(&directory).map_err(|error| {
+            format!(
+                "gagal menyiapkan folder ekspor {}: {error}",
+                directory.display()
+            )
+        })?;
+        let path = unique_export_path(&directory, &safe_name);
+        let conn = open_db()?;
+        let file = fs::File::create(&path)
+            .map_err(|error| format!("gagal membuat file ekspor {}: {error}", path.display()))?;
+        let mut writer = BufWriter::new(file);
+        let rows = write_dashboard_csv(&conn, &kind, delimiter, &mut writer)?;
+        writer
+            .flush()
+            .map_err(|error| format!("gagal menulis file ekspor {}: {error}", path.display()))?;
+        Ok(json!({ "path": path.display().to_string(), "rows": rows }))
+    })
+    .await
+    .map_err(|error| format!("task ekspor gagal: {error}"))?
+}
+
+#[tauri::command]
+fn save_export(app: tauri::AppHandle, filename: String, content: String) -> Result<String, String> {
+    let safe_name = sanitize_export_filename(&filename)?;
+    let directory = export_directory(&app)?;
+    fs::create_dir_all(&directory).map_err(|error| {
+        format!(
+            "gagal menyiapkan folder ekspor {}: {error}",
+            directory.display()
+        )
+    })?;
+    let path = unique_export_path(&directory, &safe_name);
+    fs::write(&path, content.as_bytes())
+        .map_err(|error| format!("gagal menulis file ekspor {}: {error}", path.display()))?;
+    Ok(path.display().to_string())
+}
+
 fn main() {
     tauri::Builder::default()
+        .setup(|app| {
+            let app_data = app.path().app_data_dir().map_err(|error| {
+                std::io::Error::other(format!("gagal menentukan direktori data aplikasi: {error}"))
+            })?;
+            fs::create_dir_all(&app_data)?;
+            if std::env::var_os("OPEN_FMCG_ROOT").is_none() {
+                let base_dir = std::env::var_os("OPEN_FMCG_DATA_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| app_data.clone());
+                fs::create_dir_all(&base_dir)?;
+                if std::env::var_os("OPEN_FMCG_DATA_DIR").is_none() {
+                    std::env::set_var("OPEN_FMCG_DATA_DIR", &base_dir);
+                }
+                if std::env::var_os("OPEN_FMCG_DB_PATH").is_none() {
+                    std::env::set_var("OPEN_FMCG_DB_PATH", base_dir.join("open-fmcg.duckdb"));
+                }
+                if std::env::var_os("OPEN_FMCG_ONNX_MODEL").is_none() {
+                    std::env::set_var(
+                        "OPEN_FMCG_ONNX_MODEL",
+                        base_dir.join("models").join(DEFAULT_MODEL_FILENAME),
+                    );
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_dashboard,
             get_app_info,
             get_cloud_status,
+            open_url,
+            bootstrap_data,
+            fetch_model,
+            get_model_download_status,
+            cloud_setup,
+            cloud_redeploy,
+            cloud_disconnect,
             run_forecast,
-            push_snapshot
+            push_snapshot,
+            export_dashboard_csv,
+            save_export
         ])
         .run(tauri::generate_context!())
-        .expect("error while running FMCG ID desktop");
+        .expect("error while running Open FMCG desktop");
 }
 
 #[cfg(test)]
@@ -609,6 +1564,7 @@ mod tests {
                 source: self.source.clone(),
                 category: self.category.clone(),
                 updated_at: self.updated_at.clone(),
+                calendar: self.calendar.clone(),
             }
         }
     }
@@ -618,7 +1574,8 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE series (
                 id VARCHAR PRIMARY KEY, lens VARCHAR, frequency VARCHAR, title VARCHAR,
-                unit VARCHAR, source VARCHAR, category VARCHAR, updated_at VARCHAR
+                unit VARCHAR, source VARCHAR, category VARCHAR, updated_at VARCHAR,
+                calendar VARCHAR DEFAULT ''
             );
             CREATE TABLE observations (series_id VARCHAR, ts DATE, value DOUBLE);
             CREATE TABLE forecasts (
@@ -630,7 +1587,8 @@ mod tests {
             CREATE TABLE calendar_events (ts DATE, kind VARCHAR, label VARCHAR);
             INSERT INTO series VALUES
                 ('a:pangan:beras', 'A', 'daily', 'Beras medium', 'IDR/kg',
-                 'PIHPS BI (sample)', 'harga pangan', '2026-12-19T00:00:00Z');
+                 'PIHPS BI (sample)', 'harga pangan', '2026-12-19T00:00:00Z',
+                 'trading');
             INSERT INTO observations VALUES
                 ('a:pangan:beras', DATE '2026-12-18', 15900),
                 ('a:pangan:beras', DATE '2026-12-19', 15950);
@@ -671,6 +1629,107 @@ mod tests {
     }
 
     #[test]
+    fn database_health_check_rejects_missing_corrupt_and_incomplete_files() {
+        let base = std::env::temp_dir().join(format!(
+            "open-fmcg-db-health-{}",
+            std::process::id()
+        ));
+        let missing = base.join("missing.duckdb");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).expect("create temp dir");
+        assert_eq!(database_health(&missing), DatabaseHealth::Missing);
+
+        let corrupt = base.join("corrupt.duckdb");
+        fs::write(&corrupt, b"not a duckdb file").expect("write corrupt file");
+        assert!(matches!(
+            database_health(&corrupt),
+            DatabaseHealth::Corrupt(_)
+        ));
+
+        let incomplete = base.join("incomplete.duckdb");
+        let conn = Connection::open(&incomplete).expect("open temp duckdb");
+        conn.execute_batch("CREATE TABLE series (id VARCHAR PRIMARY KEY);")
+            .expect("create partial schema");
+        drop(conn);
+        assert!(matches!(
+            database_health(&incomplete),
+            DatabaseHealth::Corrupt(_)
+        ));
+
+        let wrong_columns = base.join("wrong-columns.duckdb");
+        let conn = Connection::open(&wrong_columns).expect("open temp duckdb");
+        conn.execute_batch(
+            "CREATE TABLE series (id VARCHAR); CREATE TABLE observations (id VARCHAR);
+             CREATE TABLE forecasts (id VARCHAR); CREATE TABLE calendar_events (id VARCHAR);",
+        )
+        .expect("create wrong schema");
+        drop(conn);
+        assert!(matches!(
+            database_health(&wrong_columns),
+            DatabaseHealth::Corrupt(_)
+        ));
+
+        let complete = base.join("complete.duckdb");
+        let conn = Connection::open(&complete).expect("open temp duckdb");
+        conn.execute_batch(
+            "CREATE TABLE series (
+                id VARCHAR, lens VARCHAR, frequency VARCHAR, title VARCHAR,
+                unit VARCHAR, source VARCHAR, category VARCHAR, updated_at VARCHAR
+             );
+             CREATE TABLE observations (series_id VARCHAR, ts DATE, value DOUBLE);
+             CREATE TABLE forecasts (
+                series_id VARCHAR, ts DATE, horizon INTEGER,
+                q10 DOUBLE, q20 DOUBLE, q30 DOUBLE, q40 DOUBLE, q50 DOUBLE,
+                q60 DOUBLE, q70 DOUBLE, q80 DOUBLE, q90 DOUBLE,
+                model VARCHAR, generated_at VARCHAR
+             );
+             CREATE TABLE calendar_events (ts DATE, kind VARCHAR, label VARCHAR);",
+        )
+        .expect("create full schema");
+        drop(conn);
+        assert_eq!(database_health(&complete), DatabaseHealth::Healthy);
+        assert!(matches!(
+            classify_database_error("IO Error: Could not set lock on file: Conflicting lock is held"),
+            DatabaseHealth::Unavailable(_)
+        ));
+        assert!(matches!(
+            classify_database_error("IO Error: The file is not a valid DuckDB database file"),
+            DatabaseHealth::Corrupt(_)
+        ));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn model_validation_rejects_missing_and_wrong_size_files() {
+        let base = std::env::temp_dir().join(format!(
+            "open-fmcg-model-check-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).expect("create temp dir");
+        assert!(!model_is_valid(&base.join("missing.onnx")));
+        let fake = base.join(DEFAULT_MODEL_FILENAME);
+        fs::write(&fake, b"tiny").expect("write fake model");
+        assert!(!model_is_valid(&fake));
+
+        let sample = base.join("sample.txt");
+        fs::write(&sample, b"hello").expect("write hash sample");
+        assert_eq!(
+            file_sha256_hex(&sample).expect("hash sample"),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        assert!(file_sha256_hex(&base.join("missing.txt")).is_none());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn open_url_rejects_invalid_scheme_and_control_characters() {
+        assert!(open_url("file:///etc/passwd".to_string()).is_err());
+        assert!(open_url("https://example.com/\n".to_string()).is_err());
+        assert!(open_url("https://example.com/a\u{0000}b".to_string()).is_err());
+    }
+
+    #[test]
     fn start_payload_matches_worker_contract() {
         let conn = sample_connection();
         let bundle = query_bundle(&conn).expect("query bundle");
@@ -695,16 +1754,27 @@ mod tests {
         let bundle = query_bundle(&conn).expect("query bundle");
         let obs_payload = build_chunk_payload("up_test", &bundle.observations[1..], &[]);
         assert_eq!(obs_payload["upload_id"], "up_test");
-        assert_eq!(obs_payload["observations"].as_array().map(Vec::len), Some(1));
-        assert_eq!(obs_payload["observations"][0]["series_id"], "a:pangan:beras");
+        assert_eq!(
+            obs_payload["observations"].as_array().map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(
+            obs_payload["observations"][0]["series_id"],
+            "a:pangan:beras"
+        );
         assert_eq!(obs_payload["observations"][0]["ts"], "2026-12-19");
-        assert!(obs_payload["forecasts"].as_array().is_some_and(Vec::is_empty));
+        assert!(obs_payload["forecasts"]
+            .as_array()
+            .is_some_and(Vec::is_empty));
 
         let fc_payload = build_chunk_payload("up_test", &[], &bundle.forecasts);
         assert_eq!(fc_payload["forecasts"][0]["horizon"], 1);
         assert_eq!(fc_payload["forecasts"][0]["q10"], 15800.0);
         assert_eq!(fc_payload["forecasts"][0]["q90"], 16100.0);
-        assert_eq!(fc_payload["forecasts"][0]["generated_at"], "2026-12-19T16:00:00Z");
+        assert_eq!(
+            fc_payload["forecasts"][0]["generated_at"],
+            "2026-12-19T16:00:00Z"
+        );
     }
 
     #[test]
@@ -718,6 +1788,7 @@ mod tests {
             source: "test".to_string(),
             category: "test".to_string(),
             updated_at: "2026-12-19T00:00:00Z".to_string(),
+            calendar: "trading".to_string(),
         };
         let monthly_series = SeriesRow {
             id: "a:monthly".to_string(),
@@ -788,6 +1859,7 @@ mod tests {
                 source: "test".to_string(),
                 category: "SKU".to_string(),
                 updated_at: "2026-12-19T00:00:00Z".to_string(),
+                calendar: "calendar".to_string(),
             }],
             observations: (0..30)
                 .map(|index| ObservationRow {
@@ -800,6 +1872,94 @@ mod tests {
         };
         let compact = compact_bundle_for_cloud(bundle);
         assert_eq!(compact.observations.len(), 30);
+    }
+
+    #[test]
+    fn runtime_config_never_serializes_api_token() {
+        let config = RuntimeConfig {
+            cloudflare_api_token: Some("cf-secret-token".to_string()),
+            desktop_id: Some("desktop-test".to_string()),
+            ..RuntimeConfig::default()
+        };
+        let text = serde_json::to_string(&config).expect("serialize config");
+        assert!(!text.contains("cloudflare_api_token"));
+        assert!(!text.contains("cf-secret-token"));
+        assert!(text.contains("desktop-test"));
+    }
+
+    #[test]
+    fn incomplete_download_bytes_sums_partial_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "open-fmcg-model-progress-{}",
+            std::process::id()
+        ));
+        let nested = dir.join("nested");
+        fs::create_dir_all(&nested).expect("create temp dir");
+        fs::write(dir.join("a.incomplete"), b"12345").expect("write partial");
+        fs::write(nested.join("b.part"), b"123").expect("write part");
+        fs::write(nested.join("ignore.txt"), b"ignored").expect("write other");
+        assert_eq!(incomplete_download_bytes(&dir), 8);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dashboard_csv_writer_streams_observations_and_forecasts() {
+        let conn = sample_connection();
+        let mut observations = Vec::new();
+        let rows = write_dashboard_csv(&conn, "observations", ',', &mut observations)
+            .expect("stream observations");
+        assert_eq!(rows, 2);
+        let text = String::from_utf8(observations).expect("utf8 csv");
+        assert!(text.starts_with('\u{FEFF}'));
+        assert!(text.contains("series_id,lens,category,frequency,title,unit,source,ts,value\r\n"));
+        assert!(text.contains("a:pangan:beras,A,harga pangan,daily,Beras medium,IDR/kg,PIHPS BI (sample),2026-12-18,15900\r\n"));
+        let mut forecasts = Vec::new();
+        let rows = write_dashboard_csv(&conn, "forecasts", ';', &mut forecasts)
+            .expect("stream forecasts");
+        assert_eq!(rows, 1);
+        let text = String::from_utf8(forecasts).expect("utf8 csv");
+        assert!(text.contains("series_id;lens;category;frequency;title;unit;source;ts;horizon;q10;"));
+        assert!(text.contains("2026-12-20;1;15800;"));
+        assert_eq!(csv_escape("=SUM(A1)", ','), "'=SUM(A1)");
+        assert_eq!(csv_escape("a,b", ','), "\"a,b\"");
+    }
+
+    #[test]
+    fn export_filename_validation_rejects_traversal_and_unknown_extensions() {
+        assert!(sanitize_export_filename("../secret.csv").is_err());
+        assert!(sanitize_export_filename("sub/dir.csv").is_err());
+        assert!(sanitize_export_filename("notes.txt").is_err());
+        assert!(sanitize_export_filename(".hidden.csv").is_err());
+        assert!(sanitize_export_filename("").is_err());
+        assert_eq!(
+            sanitize_export_filename("open-fmcg-summary-all-2026-12-20.csv").unwrap(),
+            "open-fmcg-summary-all-2026-12-20.csv"
+        );
+        assert_eq!(
+            sanitize_export_filename("bundle.json").unwrap(),
+            "bundle.json"
+        );
+    }
+
+    #[test]
+    fn unique_export_path_uses_first_free_counter() {
+        let dir =
+            std::env::temp_dir().join(format!("open-fmcg-export-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp export dir");
+        fs::write(dir.join("summary.csv"), "existing").expect("write existing");
+        let next = unique_export_path(&dir, "summary.csv");
+        assert_eq!(
+            next.file_name().and_then(|name| name.to_str()),
+            Some("summary-1.csv")
+        );
+        fs::write(&next, "second").expect("write second");
+        let third = unique_export_path(&dir, "summary.csv");
+        assert_eq!(
+            third.file_name().and_then(|name| name.to_str()),
+            Some("summary-2.csv")
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -834,14 +1994,11 @@ mod tests {
     #[test]
     fn run_with_timeout_kills_descendant_processes() {
         let pid_file = std::env::temp_dir().join(format!(
-            "fmcg-timeout-descendant-{}.pid",
+            "open-fmcg-timeout-descendant-{}.pid",
             std::process::id()
         ));
         let _ = std::fs::remove_file(&pid_file);
-        let script = format!(
-            "sleep 30 & echo $! > {}; wait",
-            pid_file.display()
-        );
+        let script = format!("sleep 30 & echo $! > {}; wait", pid_file.display());
         let mut slow = Command::new("sh");
         slow.arg("-c").arg(script);
         let error = run_with_timeout(slow, Duration::from_millis(300))
