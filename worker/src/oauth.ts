@@ -127,16 +127,11 @@ function htmlResponse(
 	body: string,
 	status: HtmlStatus = 200,
 ): Response {
-	const origin = (() => {
-		try {
-			return new URL(requestOrigin(c)).origin;
-		} catch {
-			return requestOrigin(c);
-		}
-	})();
+	// form-action is intentionally omitted: OAuth consent POST redirects to arbitrary
+	// registered client redirect URIs, and CSP form-action checks redirect hops.
 	c.header(
 		"Content-Security-Policy",
-		`default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${origin}; frame-ancestors 'none'; base-uri 'none'`,
+		"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
 	);
 	for (const [name, value] of HTML_SECURITY_HEADERS) c.header(name, value);
 	return c.html(body, status);

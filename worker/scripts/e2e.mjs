@@ -684,9 +684,13 @@ async function main() {
 				/frame-ancestors 'none'/,
 			);
 			assert.equal(page.headers.get("x-frame-options"), "DENY");
+			assert.doesNotMatch(
+				page.headers.get("content-security-policy") ?? "",
+				/form-action/,
+			);
 			assert.match(
 				page.headers.get("content-security-policy") ?? "",
-				/form-action 'self' http:\/\/127\.0\.0\.1:\d+/,
+				/default-src 'none'/,
 			);
 			assert.match(page.headers.get("cache-control") ?? "", /no-store/);
 

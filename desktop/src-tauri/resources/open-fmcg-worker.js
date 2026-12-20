@@ -7598,16 +7598,9 @@ function readAuthorizeParams(input) {
 }
 __name(readAuthorizeParams, "readAuthorizeParams");
 function htmlResponse(c, body, status = 200) {
-  const origin = (() => {
-    try {
-      return new URL(requestOrigin(c)).origin;
-    } catch {
-      return requestOrigin(c);
-    }
-  })();
   c.header(
     "Content-Security-Policy",
-    `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${origin}; frame-ancestors 'none'; base-uri 'none'`
+    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
   );
   for (const [name, value] of HTML_SECURITY_HEADERS) c.header(name, value);
   return c.html(body, status);
