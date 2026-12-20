@@ -100,9 +100,9 @@ const messages: Record<Locale, Record<string, string>> = {
 		"error.loadTitle": "Data lokal belum bisa dibaca",
 		"error.viewTitle": "Tampilan gagal dimuat",
 		"error.loadHint":
-			"Database lokal kosong dibuat otomatis saat pertama dibuka. Jika masih gagal, coba lagi.",
+			"Data contoh lokal dibuat otomatis saat pertama dibuka. Jika masih gagal, coba lagi.",
 		"error.webHint":
-			"Jalankan open-fmcg-snapshot --dashboard dari sidecar, lalu coba lagi.",
+			"Jalankan open-fmcg-seed lalu open-fmcg-forecast dari sidecar, kemudian coba lagi.",
 		"chart.selectSeries": "Pilih seri di panel kiri untuk melihat grafik.",
 		"chart.noSeries": "Belum ada seri pada lensa ini.",
 		"chart.srSummary":
@@ -451,9 +451,9 @@ const messages: Record<Locale, Record<string, string>> = {
 		"error.loadTitle": "Local data could not be read",
 		"error.viewTitle": "View failed to load",
 		"error.loadHint":
-			"The empty local database is created automatically on first launch. If this still fails, try again.",
+			"Sample data is created automatically on first launch. If this still fails, try again.",
 		"error.webHint":
-			"Run open-fmcg-snapshot --dashboard from sidecar, then try again.",
+			"Run open-fmcg-seed and open-fmcg-forecast from sidecar, then try again.",
 		"chart.selectSeries":
 			"Select a series in the left panel to view the chart.",
 		"chart.noSeries": "No series in this lens yet.",

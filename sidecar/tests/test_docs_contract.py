@@ -62,3 +62,38 @@ def test_branding_is_open_fmcg() -> None:
     assert "Open FMCG: Lensa Pasar" in i18n
     assert "Open FMCG: Market Lens" in i18n
     assert 'STORAGE_KEY = "open-fmcg.locale"' in i18n
+
+
+def test_readme_and_english_docs_layout() -> None:
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "docs/assets/logo.svg" in readme
+    assert "docs/README.md" in readme
+    assert "## Penggunaan singkat" in readme
+    assert "## Setup API keys" in readme
+    assert "docs/DEVELOPMENT.md" in readme
+    for char in BANNED_CHARS:
+        assert char not in readme
+
+    docs = REPO_ROOT / "docs"
+    for name in (
+        "README.md",
+        "DEVELOPMENT.md",
+        "CLOUD.md",
+        "DATA.md",
+        "FEATURE.md",
+    ):
+        text = (docs / name).read_text(encoding="utf-8")
+        assert text.strip()
+        for char in BANNED_CHARS:
+            assert char not in text, f"docs/{name} contains {char!r}"
+
+    assert (docs / "assets" / "logo.svg").is_file()
+    feature = (docs / "FEATURE.md").read_text(encoding="utf-8")
+    assert feature.startswith("# Open FMCG Feature Map")
+    assert "desktop/src/lib/Skeleton.svelte" in feature
+    assert "open-fmcg-ingest financials" in feature
+    assert (
+        (docs / "README.md")
+        .read_text(encoding="utf-8")
+        .startswith("# Open FMCG documentation")
+    )

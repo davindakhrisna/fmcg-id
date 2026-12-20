@@ -64,7 +64,7 @@ Fitur ini opsional untuk sinkronisasi snapshot, OAuth, dan MCP.
 4. Klik `Deploy Worker ke Cloudflare`. Aplikasi membuat/migrasi D1, mengunggah Worker, menyiapkan secret, dan mengirim snapshot awal.
 5. Setelah selesai, bagikan `MCP URL` dan `OAuth URL` ke klien MCP. Owner password ditampilkan di panel yang sama.
 
-Token Cloudflare tidak disimpan ke disk. Detail arsitektur, izin, dan troubleshooting ada di [docs/CLOUD.md](docs/CLOUD.md).
+Token Cloudflare tidak disimpan ke disk. Jangan pernah commit token atau file config lokal. Jika token pernah dibagikan lewat chat, rotasi token setelah setup. Detail arsitektur, izin, dan troubleshooting ada di [docs/CLOUD.md](docs/CLOUD.md).
 
 ### BPS Web API
 
