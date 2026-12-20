@@ -6,7 +6,9 @@ from urllib.error import HTTPError
 
 import duckdb
 import pytest
+
 from open_fmcg_forecast.ingest import (
+    IDN_FINANCIAL_SOURCE,
     PIHPS_SPECS,
     RateLimitedFetcher,
     TrendSpec,
@@ -14,13 +16,15 @@ from open_fmcg_forecast.ingest import (
     extract_jsonld_price,
     extract_pihps_temp_id,
     ingest_csv,
-    ingest_trends,
+    ingest_financials,
     ingest_pihps,
     ingest_sku,
+    ingest_trends,
     ingest_yahoo,
     load_watchlist,
     main,
     parse_csv_points,
+    parse_idn_financials,
     parse_pihps_chart,
     parse_pihps_grid,
     parse_pihps_ref,
@@ -477,7 +481,9 @@ def test_ingest_replaces_sample_series_and_invalidates_forecasts(
     conn.close()
 
     csv_path = tmp_path / "usd.csv"
-    csv_path.write_text("ts,value\n2026-12-18,16000\n2026-12-19,16100\n", encoding="utf-8")
+    csv_path.write_text(
+        "ts,value\n2026-12-18,16000\n2026-12-19,16100\n", encoding="utf-8"
+    )
     summary = ingest_csv(
         db_path,
         csv_path,
@@ -607,9 +613,7 @@ def test_watchlist_rejects_cross_lens_ids_and_reports_type_errors(
     summary = ingest_sku(
         db_path,
         watchlist,
-        fetcher=FakeFetcher(
-            {"good": good_html.encode(), "bool": bool_html.encode()}
-        ),
+        fetcher=FakeFetcher({"good": good_html.encode(), "bool": bool_html.encode()}),
         as_of=date(2026, 12, 19),
     )
     assert summary["series"] == 1
@@ -809,61 +813,52 @@ class FakeTrendsClient:
     def fetch_text(self, url: str) -> str:
         self.calls.append(url)
         if "/api/explore" in url:
-            return (
-                ")]}'\n"
-                + json.dumps(
-                    {
-                        "widgets": [
-                            {
-                                "id": "TIMESERIES",
-                                "request": {"time": "2016-01-01 2016-03-01"},
-                                "token": "trend-token",
-                            }
-                        ]
-                    }
-                )
+            return ")]}'\n" + json.dumps(
+                {
+                    "widgets": [
+                        {
+                            "id": "TIMESERIES",
+                            "request": {"time": "2016-01-01 2016-03-01"},
+                            "token": "trend-token",
+                        }
+                    ]
+                }
             )
         if "/widgetdata/multiline" in url:
-            return (
-                ")]}'\n"
-                + json.dumps(
-                    {
-                        "default": {
-                            "timelineData": [
-                                {
-                                    "time": 1451606400,
-                                    "value": [50, 20],
-                                },
-                                {
-                                    "time": 1454284800,
-                                    "value": [100, 40],
-                                },
-                                {
-                                    "time": 1456790400,
-                                    "value": [75, 30],
-                                },
-                            ]
-                        }
+            return ")]}'\n" + json.dumps(
+                {
+                    "default": {
+                        "timelineData": [
+                            {
+                                "time": 1451606400,
+                                "value": [50, 20],
+                            },
+                            {
+                                "time": 1454284800,
+                                "value": [100, 40],
+                            },
+                            {
+                                "time": 1456790400,
+                                "value": [75, 30],
+                            },
+                        ]
                     }
-                )
+                }
             )
         raise AssertionError(f"unexpected URL: {url}")
 
 
 def test_parse_trends_timeline_aggregates_and_scales() -> None:
-    payload = (
-        ")]}'\n"
-        + json.dumps(
-            {
-                "default": {
-                    "timelineData": [
-                        {"time": 1451606400, "value": [40]},
-                        {"time": 1452211200, "value": [60]},
-                        {"time": 1454284800, "value": [100]},
-                    ]
-                }
+    payload = ")]}'\n" + json.dumps(
+        {
+            "default": {
+                "timelineData": [
+                    {"time": 1451606400, "value": [40]},
+                    {"time": 1452211200, "value": [60]},
+                    {"time": 1454284800, "value": [100]},
+                ]
             }
-        )
+        }
     )
     result = parse_trends_timeline(payload, ["kopi"])
     assert result["kopi"] == [
@@ -913,3 +908,134 @@ def test_ingest_trends_writes_monthly_category_series(tmp_path: Path) -> None:
         ("2016-02-01", 100.0),
         ("2016-03-01", 75.0),
     ]
+
+
+def _financial_html(
+    rows: list[tuple[str, str, str]],
+    *,
+    unit: str = "Million IDR",
+) -> str:
+    body = "".join(
+        f"<tr><td>{period}</td>"
+        f'<td class="text-right"><div class="nowrap"><span>{revenue}</span>'
+        f'<em title="{unit}">M</em></div></td>'
+        f'<td class="text-right"><div class="nowrap"><span>{profit}</span>'
+        f'<em title="{unit}">M</em></div></td></tr>'
+        for period, revenue, profit in rows
+    )
+    return f'<table class="table" id="table-financial"><tbody>{body}</tbody></table>'
+
+
+def test_parse_idn_financials_converts_million_idr_to_billion() -> None:
+    html = _financial_html(
+        [
+            ("Q2 - 2026", "20.147.664", "1.128.660"),
+            ("Q1 - 2026", "21.715.724", "-2.573.904"),
+            ("Q4 - 2025", "18.584.141", "(120.000)"),
+        ]
+    )
+    assert parse_idn_financials(html) == [
+        (date(2025, 10, 1), 18584.141, -120.0),
+        (date(2026, 1, 1), 21715.724, -2573.904),
+        (date(2026, 4, 1), 20147.664, 1128.66),
+    ]
+
+
+def test_parse_idn_financials_rejects_unknown_units_and_missing_table() -> None:
+    html = _financial_html([("Q1 - 2026", "1.000", "100")], unit="Other")
+    with pytest.raises(ValueError, match="tidak didukung"):
+        parse_idn_financials(html)
+    with pytest.raises(ValueError, match="tidak ditemukan"):
+        parse_idn_financials("<html></html>")
+
+
+def test_ingest_financials_upserts_quarterly_series(tmp_path: Path) -> None:
+    db_path = tmp_path / "financials.duckdb"
+    first = _financial_html(
+        [
+            ("Q2 - 2026", "20.147.664", "1.128.660"),
+            ("Q1 - 2026", "21.715.724", "2.573.904"),
+        ]
+    )
+    summary = ingest_financials(
+        db_path,
+        ["icbp"],
+        fetcher=FakeFetcher({"idnfinancials.com/icbp/": first.encode()}),
+    )
+    assert summary["series"] == 2
+    assert summary["observations"] == 4
+    assert summary["failed"] == 0
+    with duckdb.connect(str(db_path)) as conn:
+        series_rows = conn.execute(
+            "SELECT id, lens, frequency, title, unit, source, category, calendar "
+            "FROM series ORDER BY id"
+        ).fetchall()
+        values = conn.execute(
+            "SELECT series_id, ts, value FROM observations ORDER BY series_id, ts"
+        ).fetchall()
+    assert series_rows == [
+        (
+            "b:ICBP:laba-bersih",
+            "B",
+            "quarterly",
+            "ICBP - Laba bersih kuartalan",
+            "IDR miliar",
+            IDN_FINANCIAL_SOURCE,
+            "laporan keuangan",
+            "calendar",
+        ),
+        (
+            "b:ICBP:pendapatan",
+            "B",
+            "quarterly",
+            "ICBP - Pendapatan kuartalan",
+            "IDR miliar",
+            IDN_FINANCIAL_SOURCE,
+            "laporan keuangan",
+            "calendar",
+        ),
+    ]
+    assert values == [
+        ("b:ICBP:laba-bersih", date(2026, 1, 1), 2573.904),
+        ("b:ICBP:laba-bersih", date(2026, 4, 1), 1128.66),
+        ("b:ICBP:pendapatan", date(2026, 1, 1), 21715.724),
+        ("b:ICBP:pendapatan", date(2026, 4, 1), 20147.664),
+    ]
+
+    second = _financial_html(
+        [
+            ("Q3 - 2026", "19.000.000", "1.500.000"),
+            ("Q2 - 2026", "20.500.000", "1.200.000"),
+        ]
+    )
+    ingest_financials(
+        db_path,
+        ["ICBP"],
+        fetcher=FakeFetcher({"idnfinancials.com/icbp/": second.encode()}),
+    )
+    with duckdb.connect(str(db_path)) as conn:
+        values = conn.execute(
+            "SELECT ts, value FROM observations "
+            "WHERE series_id = 'b:ICBP:pendapatan' ORDER BY ts"
+        ).fetchall()
+    assert values == [
+        (date(2026, 1, 1), 21715.724),
+        (date(2026, 4, 1), 20500.0),
+        (date(2026, 7, 1), 19000.0),
+    ]
+
+
+def test_ingest_financials_reports_partial_failures_and_unknown_tickers(
+    tmp_path: Path, capsys
+) -> None:
+    summary = ingest_financials(
+        tmp_path / "partial.duckdb",
+        ["ICBP"],
+        fetcher=FakeFetcher({}),
+    )
+    assert summary["series"] == 0
+    assert summary["failed"] == 1
+    assert summary["errors"][0]["ticker"] == "ICBP"
+    code = main(["financials", "--tickers", "NOPE"])
+    assert code == 1
+    assert "ingest failed" in capsys.readouterr().err

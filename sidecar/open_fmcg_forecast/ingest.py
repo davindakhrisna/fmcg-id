@@ -11,6 +11,8 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from html import unescape
+from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import Any, Literal
 from urllib.error import HTTPError, URLError
@@ -22,7 +24,6 @@ from urllib.request import (
     build_opener,
     urlopen,
 )
-from http.cookiejar import CookieJar
 
 import certifi
 import duckdb
@@ -234,9 +235,12 @@ def _upsert_points(
                 f"Series {series_id} sudah ada dengan lensa/frekuensi berbeda "
                 f"({existing_lens}/{existing_frequency}); tidak ditimpa"
             )
-        if mode == "replace" or _is_sample_source(existing_source) != _is_sample_source(
-            source
-        ) or _is_sample_source(existing_source) and not _is_sample_source(source):
+        if (
+            mode == "replace"
+            or _is_sample_source(existing_source) != _is_sample_source(source)
+            or _is_sample_source(existing_source)
+            and not _is_sample_source(source)
+        ):
             conn.execute("DELETE FROM observations WHERE series_id = ?", [series_id])
     conn.execute("DELETE FROM forecasts WHERE series_id = ?", [series_id])
 
@@ -465,6 +469,208 @@ def ingest_yahoo(
         "series": len(items),
         "observations": sum(len(points) for _, points in fetched),
         "details": details,
+    }
+
+
+IDN_FINANCIAL_BASE = "https://www.idnfinancials.com"
+IDN_FINANCIAL_SOURCE = "IDNFinancials | laporan keuangan emiten kuartalan"
+IDN_FINANCIAL_PAGES = {
+    "ICBP": "pt-indofood-cbp-sukses-makmur-tbk",
+    "INDF": "pt-indofood-sukses-makmur-tbk",
+    "UNVR": "pt-unilever-indonesia-tbk",
+    "MYOR": "pt-mayora-indah-tbk",
+    "KLBF": "pt-kalbe-farma-tbk",
+}
+FINANCIAL_PERIOD_RE = re.compile(r"Q([1-4])\s*[-–—]\s*(\d{4})", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class FinancialSpec:
+    ticker: str
+    url: str
+
+
+FINANCIAL_SPECS = {
+    ticker: FinancialSpec(
+        ticker=ticker,
+        url=f"{IDN_FINANCIAL_BASE}/{ticker.lower()}/{slug}",
+    )
+    for ticker, slug in IDN_FINANCIAL_PAGES.items()
+}
+
+
+def _parse_idn_amount(value: str) -> float:
+    text = re.sub(r"\s+", "", value)
+    if not text:
+        raise ValueError("nominal laporan keuangan kosong")
+    negative = False
+    if text.startswith("(") and text.endswith(")"):
+        negative = True
+        text = text[1:-1]
+    if text.startswith("-"):
+        negative = not negative
+        text = text[1:]
+    if not text or not re.fullmatch(r"[\d.,]+", text) or not re.search(r"\d", text):
+        raise ValueError(f"nominal laporan keuangan tidak valid: {value!r}")
+    if "," in text and "." in text:
+        if text.rfind(",") > text.rfind("."):
+            text = text.replace(".", "").replace(",", ".")
+        else:
+            text = text.replace(",", "")
+    elif "." in text:
+        if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", text):
+            text = text.replace(".", "")
+    elif "," in text:
+        if re.fullmatch(r"\d{1,3}(?:,\d{3})+", text):
+            text = text.replace(",", "")
+        else:
+            text = text.replace(",", ".")
+    amount = float(text)
+    if not math.isfinite(amount):
+        raise ValueError(f"nominal laporan keuangan tidak valid: {value!r}")
+    return -amount if negative else amount
+
+
+def _parse_idn_financial_cell(cell_html: str) -> float:
+    unit_match = re.search(
+        r"<em\b[^>]*\btitle=[\"']([^\"']+)[\"']", cell_html, re.IGNORECASE
+    )
+    if unit_match is None:
+        raise ValueError("satuan nominal laporan keuangan tidak ditemukan")
+    unit = unescape(unit_match.group(1)).strip().lower()
+    if unit in {"million idr", "millions idr", "juta idr"}:
+        multiplier = 0.001
+    elif unit in {"billion idr", "miliar idr"}:
+        multiplier = 1.0
+    elif unit in {"thousand idr", "ribu idr"}:
+        multiplier = 0.000001
+    else:
+        raise ValueError(f"satuan nominal laporan keuangan tidak didukung: {unit}")
+    without_unit = re.sub(
+        r"<em\b[^>]*>.*?</em>", " ", cell_html, flags=re.IGNORECASE | re.DOTALL
+    )
+    text = unescape(re.sub(r"<[^>]+>", " ", without_unit)).strip()
+    return _parse_idn_amount(text) * multiplier
+
+
+def parse_idn_financials(html: str) -> list[tuple[date, float, float]]:
+    table_match = re.search(
+        r"<table\b[^>]*\bid=[\"']table-financial[\"'][^>]*>(.*?)</table>",
+        html,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if table_match is None:
+        raise ValueError("tabel laporan keuangan IDNFinancials tidak ditemukan")
+    table_html = table_match.group(1)
+    body_match = re.search(
+        r"<tbody\b[^>]*>(.*?)</tbody>",
+        table_html,
+        re.IGNORECASE | re.DOTALL,
+    )
+    rows_html = body_match.group(1) if body_match else table_html
+    row_matches = re.findall(
+        r"<tr\b[^>]*>(.*?)</tr>", rows_html, re.IGNORECASE | re.DOTALL
+    )
+    if not row_matches:
+        raise ValueError("tabel laporan keuangan IDNFinancials kosong")
+    rows: list[tuple[date, float, float]] = []
+    seen: set[date] = set()
+    for row_html in row_matches:
+        cells = re.findall(
+            r"<td\b[^>]*>(.*?)</td>", row_html, re.IGNORECASE | re.DOTALL
+        )
+        if len(cells) < 3:
+            continue
+        period_text = unescape(re.sub(r"<[^>]+>", " ", cells[0])).strip()
+        period_match = FINANCIAL_PERIOD_RE.search(period_text)
+        if period_match is None:
+            raise ValueError(f"periode kuartal tidak dikenali: {period_text!r}")
+        quarter = int(period_match.group(1))
+        year = int(period_match.group(2))
+        ts = date(year, (quarter - 1) * 3 + 1, 1)
+        if ts in seen:
+            raise ValueError(f"kuartal duplikat pada tabel: {period_text}")
+        seen.add(ts)
+        revenue = _parse_idn_financial_cell(cells[1])
+        profit = _parse_idn_financial_cell(cells[2])
+        rows.append((ts, round(revenue, 3), round(profit, 3)))
+    if not rows:
+        raise ValueError("tabel laporan keuangan IDNFinancials tidak berisi kuartal")
+    return sorted(rows, key=lambda item: item[0])
+
+
+def ingest_financials(
+    db_path: Path | None = None,
+    tickers: Sequence[str] | None = None,
+    *,
+    fetcher: RateLimitedFetcher | None = None,
+) -> dict[str, object]:
+    if tickers:
+        unique_tickers = list(
+            dict.fromkeys(
+                ticker.strip().upper() for ticker in tickers if ticker.strip()
+            )
+        )
+        unknown = [ticker for ticker in unique_tickers if ticker not in FINANCIAL_SPECS]
+        if unknown:
+            raise ValueError(
+                f"Ticker keuangan tidak didukung: {', '.join(unknown)} "
+                f"(pilihan: {', '.join(FINANCIAL_SPECS)})"
+            )
+        specs = [FINANCIAL_SPECS[ticker] for ticker in unique_tickers]
+    else:
+        specs = list(FINANCIAL_SPECS.values())
+    client = fetcher or RateLimitedFetcher(min_interval=2.0, retries=2)
+    updated_at = _now_iso()
+    items: list[tuple[dict[str, str], list[tuple[date, float]], str]] = []
+    details: list[dict[str, object]] = []
+    failed: list[dict[str, str]] = []
+    for spec in specs:
+        try:
+            html = client.fetch(spec.url).decode("utf-8", errors="replace")
+            rows = parse_idn_financials(html)
+        except (RuntimeError, ValueError, TypeError, OSError) as error:
+            failed.append({"ticker": spec.ticker, "error": str(error)})
+            continue
+        revenue_points = [(ts, revenue) for ts, revenue, _ in rows]
+        profit_points = [(ts, profit) for ts, _, profit in rows]
+        for suffix, title, points in (
+            ("pendapatan", f"{spec.ticker} - Pendapatan kuartalan", revenue_points),
+            ("laba-bersih", f"{spec.ticker} - Laba bersih kuartalan", profit_points),
+        ):
+            meta = {
+                "id": f"b:{spec.ticker}:{suffix}",
+                "lens": "B",
+                "frequency": "quarterly",
+                "title": title,
+                "unit": "IDR miliar",
+                "category": "laporan keuangan",
+                "updated_at": updated_at,
+                "calendar": "calendar",
+            }
+            items.append((meta, points, IDN_FINANCIAL_SOURCE))
+        details.append(
+            {
+                "ticker": spec.ticker,
+                "series": [
+                    f"b:{spec.ticker}:pendapatan",
+                    f"b:{spec.ticker}:laba-bersih",
+                ],
+                "quarters": len(rows),
+                "from": rows[0][0].isoformat(),
+                "to": rows[-1][0].isoformat(),
+                "latest_revenue_idr_billion": rows[-1][1],
+                "latest_profit_idr_billion": rows[-1][2],
+            }
+        )
+    _write_series(db_path or default_db_path(), items, mode="upsert")
+    return {
+        "source": "IDNFinancials",
+        "series": len(items),
+        "observations": sum(len(points) for _, points, _ in items),
+        "details": details,
+        "failed": len(failed),
+        "errors": failed,
     }
 
 
@@ -818,6 +1024,7 @@ PIHPS_SPECS: tuple[PihpsSpec, ...] = (
     ),
 )
 
+
 def extract_pihps_temp_id(html: str) -> str:
     for match in re.finditer(r"<input[^>]*>", html, re.IGNORECASE):
         tag = match.group(0)
@@ -828,15 +1035,20 @@ def extract_pihps_temp_id(html: str) -> str:
             return value.group(1)
     raise ValueError("temp_id PIHPS tidak ditemukan di halaman sumber")
 
+
 def parse_pihps_chart(payload: bytes | str) -> list[tuple[date, float]]:
-    text = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else payload
+    text = (
+        payload.decode("utf-8", errors="replace")
+        if isinstance(payload, bytes)
+        else payload
+    )
     try:
         document = json.loads(text)
     except json.JSONDecodeError as error:
         raise ValueError(f"respons PIHPS bukan JSON valid: {error}") from error
     rows = document.get("data") if isinstance(document, dict) else None
     if not isinstance(rows, list):
-        raise ValueError("respons PIHPS tidak memiliki array data")
+        raise TypeError("respons PIHPS tidak memiliki array data")
     points: dict[date, float] = {}
     for entry in rows:
         if not isinstance(entry, dict):
@@ -860,19 +1072,26 @@ def parse_pihps_chart(payload: bytes | str) -> list[tuple[date, float]]:
         raise ValueError("PIHPS tidak mengembalikan observasi harga")
     return sorted(points.items(), key=lambda item: item[0])
 
+
 def normalize_commodity_name(value: str) -> str:
     return " ".join(value.strip().lower().split())
 
 
 def parse_pihps_ref(payload: bytes | str) -> dict[str, str]:
-    text = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else payload
+    text = (
+        payload.decode("utf-8", errors="replace")
+        if isinstance(payload, bytes)
+        else payload
+    )
     try:
         document = json.loads(text)
     except json.JSONDecodeError as error:
-        raise ValueError(f"respons referensi PIHPS bukan JSON valid: {error}") from error
+        raise ValueError(
+            f"respons referensi PIHPS bukan JSON valid: {error}"
+        ) from error
     rows = document.get("data") if isinstance(document, dict) else None
     if not isinstance(rows, list):
-        raise ValueError("respons referensi PIHPS tidak memiliki array data")
+        raise TypeError("respons referensi PIHPS tidak memiliki array data")
     mapping: dict[str, str] = {}
     for entry in rows:
         if not isinstance(entry, dict):
@@ -892,14 +1111,18 @@ def parse_pihps_ref(payload: bytes | str) -> dict[str, str]:
 
 
 def parse_pihps_grid(payload: bytes | str) -> list[tuple[date, float]]:
-    text = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else payload
+    text = (
+        payload.decode("utf-8", errors="replace")
+        if isinstance(payload, bytes)
+        else payload
+    )
     try:
         document = json.loads(text)
     except json.JSONDecodeError as error:
         raise ValueError(f"respons grid PIHPS bukan JSON valid: {error}") from error
     rows = document.get("data") if isinstance(document, dict) else None
     if not isinstance(rows, list):
-        raise ValueError("respons grid PIHPS tidak memiliki array data")
+        raise TypeError("respons grid PIHPS tidak memiliki array data")
     national = next(
         (
             entry
@@ -923,7 +1146,8 @@ def parse_pihps_grid(payload: bytes | str) -> list[tuple[date, float]]:
         if not cleaned or cleaned == "-":
             continue
         try:
-            ts = datetime.strptime(raw_key, "%d/%m/%Y").date()
+            day_text, month_text, year_text = raw_key.split("/")
+            ts = date(int(year_text), int(month_text), int(day_text))
             number = cleaned.replace(",", "").replace(" ", "")
             value = float(number)
         except ValueError:
@@ -963,7 +1187,7 @@ def fetch_pihps_history(
                 f"{PIHPS_GRID_URL}?{query}",
                 referer=PIHPS_HOME,
             )
-        except (RuntimeError, OSError) as error:
+        except (RuntimeError, OSError):
             if chunk_days <= 90:
                 raise
             middle = cursor + timedelta(days=(chunk_end - cursor).days // 2)
@@ -1016,7 +1240,10 @@ class PihpsClient:
                 last_error = error
                 if attempt < self.retries:
                     time.sleep(1.5 ** (attempt + 1))
-        raise RuntimeError(f"Gagal mengambil data PIHPS {url}: {last_error}") from last_error
+        raise RuntimeError(
+            f"Gagal mengambil data PIHPS {url}: {last_error}"
+        ) from last_error
+
 
 def fetch_pihps_chart(
     client: Any, temp_id: str, commodity: str
@@ -1027,6 +1254,7 @@ def fetch_pihps_chart(
         referer=PIHPS_HOME,
     )
     return parse_pihps_chart(payload)
+
 
 def ingest_pihps(
     db_path: Path | None,
@@ -1153,16 +1381,18 @@ TREND_SPECS: tuple[TrendSpec, ...] = (
     TrendSpec("mainan edukasi", "ibu & bayi", "tumbuh-kembang"),
 )
 
+
 def slugify_ascii(value: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
     return slug or "item"
 
+
 def trends_series_id(spec: TrendSpec) -> str:
     category = TRENDS_CATEGORY_SLUGS.get(spec.category, slugify_ascii(spec.category))
     return (
-        f"a:trends:{category}:{slugify_ascii(spec.theme)}:"
-        f"{slugify_ascii(spec.keyword)}"
+        f"a:trends:{category}:{slugify_ascii(spec.theme)}:{slugify_ascii(spec.keyword)}"
     )
+
 
 class TrendsClient:
     def __init__(self, timeout: float = 40.0, retries: int = 2) -> None:
@@ -1198,11 +1428,18 @@ class TrendsClient:
                     return response.read().decode("utf-8", errors="replace")
             except (HTTPError, URLError, TimeoutError, OSError, ValueError) as error:
                 last_error = error
-                if isinstance(error, HTTPError) and error.code == 429 and attempt == self.retries:
+                if (
+                    isinstance(error, HTTPError)
+                    and error.code == 429
+                    and attempt == self.retries
+                ):
                     break
                 if attempt < self.retries:
                     time.sleep(2.0 ** (attempt + 1))
-        raise RuntimeError(f"Gagal mengambil Google Trends {url}: {last_error}") from last_error
+        raise RuntimeError(
+            f"Gagal mengambil Google Trends {url}: {last_error}"
+        ) from last_error
+
 
 def parse_trends_json(payload: str) -> dict[str, Any]:
     text = payload.strip()
@@ -1210,8 +1447,9 @@ def parse_trends_json(payload: str) -> dict[str, Any]:
         text = text.split("\n", 1)[1] if "\n" in text else text[4:]
     document = json.loads(text)
     if not isinstance(document, dict):
-        raise ValueError("respons Google Trends bukan objek JSON")
+        raise TypeError("respons Google Trends bukan objek JSON")
     return document
+
 
 def parse_trends_timeline(
     payload: str, keywords: Sequence[str]
@@ -1220,10 +1458,8 @@ def parse_trends_timeline(
     default = document.get("default")
     timeline = default.get("timelineData") if isinstance(default, dict) else None
     if not isinstance(timeline, list):
-        raise ValueError("respons Google Trends tidak memiliki timelineData")
-    buckets: dict[str, dict[date, list[float]]] = {
-        keyword: {} for keyword in keywords
-    }
+        raise TypeError("respons Google Trends tidak memiliki timelineData")
+    buckets: dict[str, dict[date, list[float]]] = {keyword: {} for keyword in keywords}
     for entry in timeline:
         if not isinstance(entry, dict):
             continue
@@ -1267,6 +1503,7 @@ def parse_trends_timeline(
         result[keyword] = points
     return result
 
+
 def fetch_trends_batch(
     client: Any,
     keywords: Sequence[str],
@@ -1276,8 +1513,7 @@ def fetch_trends_batch(
 ) -> dict[str, list[tuple[date, float]]]:
     request_payload = {
         "comparisonItem": [
-            {"keyword": keyword, "geo": geo, "time": timeframe}
-            for keyword in keywords
+            {"keyword": keyword, "geo": geo, "time": timeframe} for keyword in keywords
         ],
         "category": 0,
         "property": "",
@@ -1292,7 +1528,7 @@ def fetch_trends_batch(
     explore = parse_trends_json(client.fetch_text(explore_url))
     widgets = explore.get("widgets")
     if not isinstance(widgets, list):
-        raise ValueError("respons explore Google Trends tidak memiliki widgets")
+        raise TypeError("respons explore Google Trends tidak memiliki widgets")
     timeseries = next(
         (
             widget
@@ -1312,6 +1548,7 @@ def fetch_trends_batch(
         }
     )
     return parse_trends_timeline(client.fetch_text(multiline_url), keywords)
+
 
 def ingest_trends(
     db_path: Path | None,
@@ -1342,7 +1579,13 @@ def ingest_trends(
             timelines = fetch_trends_batch(
                 source_client, keywords, geo=geo, timeframe=timeframe
             )
-        except (RuntimeError, ValueError, TypeError, OSError, json.JSONDecodeError) as error:
+        except (
+            RuntimeError,
+            ValueError,
+            TypeError,
+            OSError,
+            json.JSONDecodeError,
+        ) as error:
             for spec in batch:
                 failed.append(
                     {
@@ -1402,6 +1645,7 @@ def ingest_trends(
         "failed": failed,
     }
 
+
 def _date_arg(value: str) -> date:
     try:
         return date.fromisoformat(value)
@@ -1452,7 +1696,8 @@ def main(argv: list[str] | None = None) -> int:
     sku.add_argument("--watchlist", type=Path, required=True)
     sku.add_argument("--date", type=_date_arg, default=None)
     pihps = subparsers.add_parser(
-        "pihps", help="Ambil histori harga pangan harian nyata dari PIHPS Bank Indonesia"
+        "pihps",
+        help="Ambil histori harga pangan harian nyata dari PIHPS Bank Indonesia",
     )
     pihps.add_argument("--db", type=Path, default=default_db_path())
     pihps.add_argument("--start", type=_date_arg, default=None)
@@ -1464,6 +1709,15 @@ def main(argv: list[str] | None = None) -> int:
     trends.add_argument("--geo", default="ID")
     trends.add_argument("--start", type=_date_arg, default=None)
     trends.add_argument("--end", type=_date_arg, default=None)
+    financials = subparsers.add_parser(
+        "financials",
+        help="Ambil pendapatan dan laba bersih kuartalan emiten dari IDNFinancials",
+    )
+    financials.add_argument("--db", type=Path, default=default_db_path())
+    financials.add_argument(
+        "--tickers",
+        help="Daftar ticker dipisah koma (default: ICBP,INDF,UNVR,MYOR,KLBF)",
+    )
 
     args = parser.parse_args(argv)
     try:
@@ -1488,9 +1742,7 @@ def main(argv: list[str] | None = None) -> int:
                 calendar=args.calendar,
             )
         elif args.command == "pihps":
-            summary = ingest_pihps(
-                args.db, start_date=args.start, end_date=args.end
-            )
+            summary = ingest_pihps(args.db, start_date=args.start, end_date=args.end)
         elif args.command == "trends":
             summary = ingest_trends(
                 args.db,
@@ -1498,12 +1750,21 @@ def main(argv: list[str] | None = None) -> int:
                 start_date=args.start,
                 end_date=args.end,
             )
+        elif args.command == "financials":
+            tickers = (
+                [item.strip() for item in args.tickers.split(",") if item.strip()]
+                if args.tickers
+                else None
+            )
+            summary = ingest_financials(args.db, tickers)
         else:
             summary = ingest_sku(args.db, args.watchlist, as_of=args.date)
     except CLI_ERRORS as error:
         print(f"ingest failed: {error}", file=sys.stderr)
         return 1
     print(json.dumps(summary, indent=2))
-    if args.command in {"sku", "pihps", "trends"} and summary.get("failed"):
+    if args.command in {"sku", "pihps", "trends", "financials"} and summary.get(
+        "failed"
+    ):
         return 1
     return 0

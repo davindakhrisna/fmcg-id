@@ -33,6 +33,7 @@ Sumber data nyata yang sudah tersedia di sidecar:
 | --- | --- | --- | --- |
 | A | PIHPS Bank Indonesia | `uv run open-fmcg-ingest pihps` | Histori harga harian komoditas pangan utama dari endpoint tabel PIHPS, tersedia sejak 2017 sampai hari ini |
 | A | Google Trends Indonesia | `uv run open-fmcg-ingest trends` | Indeks minat pencarian bulanan publik 0-100 untuk kategori makanan & minuman, kecantikan, kesehatan, dan ibu & bayi. Gratis, publik, tanpa paywall dan tanpa API key. Bukan data penjualan |
+| B | IDNFinancials (laporan keuangan emiten) | `uv run open-fmcg-ingest financials` | Scrape ringkasan pendapatan dan laba bersih kuartalan emiten FMCG dari halaman publik IDNFinancials. Sumber sekunder karena situs resmi IDX memblokir akses otomatis; provenance dicatat per seri. Data kuartal yang tersedia di-upsert sehingga riwayat bertambah tiap ingest |
 | A, B | Yahoo Finance | `uv run open-fmcg-ingest yahoo --range 10y` | Harga saham IDX FMCG, komoditas global, dan kurs USD/IDR. Bukan sumber primer BEI, provenance dicatat per seri |
 | A, B, C | CSV resmi atau ekspor vendor | `uv run open-fmcg-ingest csv --file data.csv --series-id ... --calendar trading` | Wajib mencatat `--source` yang jujur; dipakai untuk data BPS, BI, BEI, atau data permintaan |
 | C | Halaman produk publik berformat JSON-LD | `uv run open-fmcg-ingest sku --watchlist watchlist.json` | Scrape harga satu titik per hari dari URL watchlist yang kamu tentukan. Untuk volume penjualan atau realtime penuh dibutuhkan API resmi marketplace atau layanan scraping berbayar |
@@ -185,6 +186,7 @@ Token Cloudflare tidak lagi disimpan ke `config.json`. Token hanya disimpan di m
 ### Data resmi BPS, BI, BEI, dan marketplace
 
 - **BPS Web API**: key gratis dari `https://webapi.bps.go.id/developer/`. Buka Settings, bagian `BPS Web API key`, tempel key, lalu klik `Simpan BPS key`. Key disimpan di `config.json` lokal dengan mode 0600 di Unix dan dibersihkan oleh tombol `Hapus BPS key`. Konektor ingest BPS otomatis belum memakai key ini; sementara gunakan `open-fmcg-ingest csv` dengan data resmi BPS/BI.
+- **Laporan keuangan emiten BEI**: situs resmi IDX memblokir akses otomatis dengan Cloudflare, sehingga `open-fmcg-ingest financials` mengambil ringkasan pendapatan dan laba bersih kuartalan dari halaman publik IDNFinancials untuk ICBP, INDF, UNVR, MYOR, dan KLBF. Sumber adalah sekunder dan dicatat eksplisit sebagai `IDNFinancials | laporan keuangan emiten kuartalan`; angka IDR juta dikonversi ke IDR miliar. Gunakan `--tickers ICBP,INDF` untuk sebagian emiten. Untuk data resmi penuh, tetap bisa memakai CSV dari laporan BEI.
 - **Marketplace (Shopee, Tokopedia, dan lainnya)**: scrape JSON-LD publik tidak membutuhkan key untuk halaman yang mengizinkan, tetapi harga realtime, riwayat historis, dan volume penjualan membutuhkan API resmi partner/affiliate atau layanan scraping berbayar. Secrets yang perlu disiapkan bila konektor tersebut diaktifkan:
   - `SHOPEE_AFFILIATE_APP_ID`, `SHOPEE_AFFILIATE_APP_SECRET`
   - `TOKOPEDIA_CLIENT_ID`, `TOKOPEDIA_CLIENT_SECRET`
@@ -213,6 +215,7 @@ uv run open-fmcg-init --db ../desktop/data/open-fmcg.duckdb --purge-sample
 uv run open-fmcg-ingest pihps
 uv run open-fmcg-ingest trends
 uv run open-fmcg-ingest yahoo --range 10y
+uv run open-fmcg-ingest financials
 uv run open-fmcg-fetch-model
 uv run open-fmcg-forecast
 uv run open-fmcg-snapshot --dashboard --out ../desktop/public/dashboard.json

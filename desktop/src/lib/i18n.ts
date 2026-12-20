@@ -736,6 +736,8 @@ export function categoryLabel(category: string, locale: Locale): string {
 const SOURCE_EN: Record<string, string> = {
 	"Laporan keuangan BEI (sample)": "BEI financial statements (sample)",
 	"Laporan keuangan BEI": "BEI financial statements",
+	"IDNFinancials | laporan keuangan emiten kuartalan":
+		"IDNFinancials | quarterly company financial statements",
 	"Bursa global (sample)": "Global exchange (sample)",
 	"Bursa global": "Global exchange",
 	"Watchlist marketplace (seed demo)": "Marketplace watchlist (seed demo)",
