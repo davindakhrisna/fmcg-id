@@ -54,6 +54,7 @@ let {
 
 let lensFilter = $state<"all" | Lens>("all");
 let frequencyFilter = $state<"all" | Frequency>("all");
+let categoryFilter = $state("all");
 let query = $state("");
 let sortKey = $state<AnalysisSortKey>("changeWindowPct");
 let sortDir = $state<"asc" | "desc">("desc");
@@ -67,6 +68,11 @@ let numberFmt = $derived(
 let analyses = $derived(analyzeDashboard(dashboard, bundles));
 let lensSummaries = $derived(summarizeLenses(analyses));
 let margins = $derived(computeTickerMargins(bundles));
+let categories = $derived(
+	[...new Set(analyses.map((row) => row.meta.category).filter(Boolean))].sort(
+		(a, b) => categoryLabel(a, locale).localeCompare(categoryLabel(b, locale)),
+	),
+);
 let marginSources = $derived.by(() => {
 	const unique = [...new Set(margins.map((row) => row.source).filter(Boolean))];
 	return unique.map((source) => sourceLabel(source as string, locale)).join(" | ");
@@ -86,6 +92,9 @@ let filtered = $derived.by(() => {
 	const rows = analyses.filter((row) => {
 		if (lensFilter !== "all" && row.meta.lens !== lensFilter) return false;
 		if (frequencyFilter !== "all" && row.meta.frequency !== frequencyFilter) {
+			return false;
+		}
+		if (categoryFilter !== "all" && row.meta.category !== categoryFilter) {
 			return false;
 		}
 		if (!needle) return true;
@@ -168,6 +177,7 @@ function summaryScope(): string {
 	if (query.trim()) return "filtered";
 	if (lensFilter !== "all") return `lens-${lensFilter}`;
 	if (frequencyFilter !== "all") return frequencyFilter;
+	if (categoryFilter !== "all") return categoryFilter;
 	return "all";
 }
 
@@ -441,6 +451,15 @@ function exportMargins() {
 						<option value="A">{t(locale, "lens.A.short")}</option>
 						<option value="B">{t(locale, "lens.B.short")}</option>
 						<option value="C">{t(locale, "lens.C.short")}</option>
+					</select>
+				</label>
+				<label class="filter-field">
+					<span>{t(locale, "analysis.filterCategory")}</span>
+					<select bind:value={categoryFilter}>
+						<option value="all">{t(locale, "analysis.filterAllCategories")}</option>
+						{#each categories as category (category)}
+							<option value={category}>{categoryLabel(category, locale)}</option>
+						{/each}
 					</select>
 				</label>
 				<label class="filter-field">

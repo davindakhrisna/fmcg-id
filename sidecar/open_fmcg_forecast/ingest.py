@@ -1103,6 +1103,305 @@ def ingest_pihps(
     }
 
 
+TRENDS_HOME = "https://trends.google.com/trends/?geo=ID"
+TRENDS_EXPLORE_URL = "https://trends.google.com/trends/api/explore"
+TRENDS_MULTILINE_URL = "https://trends.google.com/trends/api/widgetdata/multiline"
+TRENDS_BATCH_SIZE = 5
+TRENDS_CATEGORY_SLUGS = {
+    "makanan & minuman": "fnb",
+    "kecantikan": "beauty",
+    "kesehatan": "health",
+    "ibu & bayi": "mom-baby",
+}
+
+
+@dataclass(frozen=True)
+class TrendSpec:
+    keyword: str
+    category: str
+    theme: str
+
+
+TREND_SPECS: tuple[TrendSpec, ...] = (
+    TrendSpec("kopi", "makanan & minuman", "masak-rumah"),
+    TrendSpec("minyak goreng", "makanan & minuman", "masak-rumah"),
+    TrendSpec("mi instan", "makanan & minuman", "masak-rumah"),
+    TrendSpec("susu", "makanan & minuman", "konsumsi-harian"),
+    TrendSpec("snack", "makanan & minuman", "konsumsi-harian"),
+    TrendSpec("minuman kemasan", "makanan & minuman", "konsumsi-harian"),
+    TrendSpec("kafe", "makanan & minuman", "makan-luar"),
+    TrendSpec("restoran", "makanan & minuman", "makan-luar"),
+    TrendSpec("gofood", "makanan & minuman", "makan-luar"),
+    TrendSpec("refill", "makanan & minuman", "kemasan-hemat"),
+    TrendSpec("sachet", "makanan & minuman", "kemasan-hemat"),
+    TrendSpec("isi ulang", "makanan & minuman", "kemasan-hemat"),
+    TrendSpec("parfum", "kecantikan", "lipstick-effect"),
+    TrendSpec("foundation", "kecantikan", "lipstick-effect"),
+    TrendSpec("lip cream", "kecantikan", "lipstick-effect"),
+    TrendSpec("suplemen kecantikan", "kecantikan", "lipstick-effect"),
+    TrendSpec("skincare", "kecantikan", "perawatan-diri"),
+    TrendSpec("sunscreen", "kecantikan", "perawatan-diri"),
+    TrendSpec("serum wajah", "kecantikan", "perawatan-diri"),
+    TrendSpec("vitamin", "kesehatan", "kebutuhan-pokok"),
+    TrendSpec("suplemen", "kesehatan", "kebutuhan-pokok"),
+    TrendSpec("obat", "kesehatan", "kesehatan-dasar"),
+    TrendSpec("imunitas", "kesehatan", "kesehatan-dasar"),
+    TrendSpec("susu bayi", "ibu & bayi", "kebutuhan-pokok"),
+    TrendSpec("popok bayi", "ibu & bayi", "kebutuhan-pokok"),
+    TrendSpec("mpasi", "ibu & bayi", "kebutuhan-pokok"),
+    TrendSpec("susu formula", "ibu & bayi", "kebutuhan-pokok"),
+    TrendSpec("mainan edukasi", "ibu & bayi", "tumbuh-kembang"),
+)
+
+def slugify_ascii(value: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+    return slug or "item"
+
+def trends_series_id(spec: TrendSpec) -> str:
+    category = TRENDS_CATEGORY_SLUGS.get(spec.category, slugify_ascii(spec.category))
+    return (
+        f"a:trends:{category}:{slugify_ascii(spec.theme)}:"
+        f"{slugify_ascii(spec.keyword)}"
+    )
+
+class TrendsClient:
+    def __init__(self, timeout: float = 40.0, retries: int = 2) -> None:
+        self.timeout = timeout
+        self.retries = retries
+        context = ssl.create_default_context(cafile=certifi.where())
+        self.opener = build_opener(
+            HTTPSHandler(context=context),
+            HTTPCookieProcessor(CookieJar()),
+        )
+        self._warmed = False
+        self.headers = {
+            "User-Agent": USER_AGENT,
+            "Accept": "application/json,text/html,*/*",
+            "Accept-Language": "id-ID,id;q=0.9,en;q=0.8",
+        }
+
+    def warm(self) -> None:
+        if self._warmed:
+            return
+        request = Request(TRENDS_HOME, headers={**self.headers, "Accept": "text/html"})
+        with self.opener.open(request, timeout=self.timeout):
+            pass
+        self._warmed = True
+
+    def fetch_text(self, url: str) -> str:
+        self.warm()
+        last_error: Exception | None = None
+        for attempt in range(self.retries + 1):
+            try:
+                request = Request(url, headers=self.headers)
+                with self.opener.open(request, timeout=self.timeout) as response:
+                    return response.read().decode("utf-8", errors="replace")
+            except (HTTPError, URLError, TimeoutError, OSError, ValueError) as error:
+                last_error = error
+                if isinstance(error, HTTPError) and error.code == 429 and attempt == self.retries:
+                    break
+                if attempt < self.retries:
+                    time.sleep(2.0 ** (attempt + 1))
+        raise RuntimeError(f"Gagal mengambil Google Trends {url}: {last_error}") from last_error
+
+def parse_trends_json(payload: str) -> dict[str, Any]:
+    text = payload.strip()
+    if text.startswith(")]}'"):
+        text = text.split("\n", 1)[1] if "\n" in text else text[4:]
+    document = json.loads(text)
+    if not isinstance(document, dict):
+        raise ValueError("respons Google Trends bukan objek JSON")
+    return document
+
+def parse_trends_timeline(
+    payload: str, keywords: Sequence[str]
+) -> dict[str, list[tuple[date, float]]]:
+    document = parse_trends_json(payload)
+    default = document.get("default")
+    timeline = default.get("timelineData") if isinstance(default, dict) else None
+    if not isinstance(timeline, list):
+        raise ValueError("respons Google Trends tidak memiliki timelineData")
+    buckets: dict[str, dict[date, list[float]]] = {
+        keyword: {} for keyword in keywords
+    }
+    for entry in timeline:
+        if not isinstance(entry, dict):
+            continue
+        raw_time = entry.get("time")
+        values = entry.get("value")
+        if not isinstance(values, list) or raw_time is None:
+            continue
+        try:
+            timestamp = float(str(raw_time).strip())
+            ts = datetime.fromtimestamp(timestamp, UTC).date()
+        except (OverflowError, OSError, ValueError):
+            continue
+        month = date(ts.year, ts.month, 1)
+        for index, keyword in enumerate(keywords):
+            if index >= len(values):
+                continue
+            raw_value = values[index]
+            if isinstance(raw_value, bool) or raw_value is None:
+                continue
+            try:
+                value = float(str(raw_value).strip())
+            except ValueError:
+                continue
+            if math.isfinite(value):
+                buckets[keyword].setdefault(month, []).append(value)
+    result: dict[str, list[tuple[date, float]]] = {}
+    for keyword in keywords:
+        points: list[tuple[date, float]] = []
+        for month, samples in sorted(buckets[keyword].items()):
+            if not samples:
+                continue
+            average = sum(samples) / len(samples)
+            points.append((month, average))
+        if points:
+            peak = max(value for _, value in points)
+            if peak > 0:
+                points = [
+                    (ts, float(round((value / peak) * 100.0, 2)))
+                    for ts, value in points
+                ]
+        result[keyword] = points
+    return result
+
+def fetch_trends_batch(
+    client: Any,
+    keywords: Sequence[str],
+    *,
+    geo: str,
+    timeframe: str,
+) -> dict[str, list[tuple[date, float]]]:
+    request_payload = {
+        "comparisonItem": [
+            {"keyword": keyword, "geo": geo, "time": timeframe}
+            for keyword in keywords
+        ],
+        "category": 0,
+        "property": "",
+    }
+    explore_url = f"{TRENDS_EXPLORE_URL}?" + urlencode(
+        {
+            "hl": "id",
+            "tz": "0",
+            "req": json.dumps(request_payload, separators=(",", ":")),
+        }
+    )
+    explore = parse_trends_json(client.fetch_text(explore_url))
+    widgets = explore.get("widgets")
+    if not isinstance(widgets, list):
+        raise ValueError("respons explore Google Trends tidak memiliki widgets")
+    timeseries = next(
+        (
+            widget
+            for widget in widgets
+            if isinstance(widget, dict) and widget.get("id") == "TIMESERIES"
+        ),
+        None,
+    )
+    if timeseries is None:
+        raise ValueError("widget TIMESERIES Google Trends tidak ditemukan")
+    multiline_url = f"{TRENDS_MULTILINE_URL}?" + urlencode(
+        {
+            "hl": "id",
+            "tz": "0",
+            "req": json.dumps(timeseries["request"], separators=(",", ":")),
+            "token": timeseries["token"],
+        }
+    )
+    return parse_trends_timeline(client.fetch_text(multiline_url), keywords)
+
+def ingest_trends(
+    db_path: Path | None,
+    *,
+    specs: Sequence[TrendSpec] | None = None,
+    client: Any | None = None,
+    geo: str = "ID",
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> dict[str, object]:
+    selected = list(specs) if specs is not None else list(TREND_SPECS)
+    source_client = client or TrendsClient()
+    end = end_date or _today_utc()
+    if end > _today_utc() + timedelta(days=1):
+        raise ValueError("Tanggal akhir Google Trends tidak boleh di masa depan")
+    start = start_date or date(2016, 1, 1)
+    if start > end:
+        raise ValueError("Tanggal mulai harus sebelum tanggal akhir")
+    timeframe = f"{start.isoformat()} {end.isoformat()}"
+    updated_at = _now_iso()
+    items: list[tuple[dict[str, str], list[tuple[date, float]], str]] = []
+    details: list[dict[str, object]] = []
+    failed: list[dict[str, str]] = []
+    for offset in range(0, len(selected), TRENDS_BATCH_SIZE):
+        batch = selected[offset : offset + TRENDS_BATCH_SIZE]
+        keywords = [spec.keyword for spec in batch]
+        try:
+            timelines = fetch_trends_batch(
+                source_client, keywords, geo=geo, timeframe=timeframe
+            )
+        except (RuntimeError, ValueError, TypeError, OSError, json.JSONDecodeError) as error:
+            for spec in batch:
+                failed.append(
+                    {
+                        "series_id": trends_series_id(spec),
+                        "error": str(error),
+                    }
+                )
+            continue
+        for spec in batch:
+            points = timelines.get(spec.keyword, [])
+            points = [
+                (ts, value)
+                for ts, value in points
+                if start.replace(day=1) <= ts <= end and value >= 0
+            ]
+            series_id = trends_series_id(spec)
+            if not points:
+                failed.append(
+                    {
+                        "series_id": series_id,
+                        "error": "Google Trends tidak mengembalikan data untuk kata kunci ini",
+                    }
+                )
+                continue
+            meta = {
+                "id": series_id,
+                "lens": "A",
+                "frequency": "monthly",
+                "title": f"Tren pencarian {spec.keyword}",
+                "unit": "indeks",
+                "category": spec.category,
+                "updated_at": updated_at,
+                "calendar": "calendar",
+            }
+            source = f'Google Trends | {geo} | keyword "{spec.keyword}" | indeks relatif 0-100'
+            items.append((meta, points, source))
+            details.append(
+                {
+                    "series_id": series_id,
+                    "keyword": spec.keyword,
+                    "category": spec.category,
+                    "theme": spec.theme,
+                    "observations": len(points),
+                    "from": points[0][0].isoformat(),
+                    "to": points[-1][0].isoformat(),
+                }
+            )
+        if offset + TRENDS_BATCH_SIZE < len(selected):
+            time.sleep(1.0)
+    _write_series(db_path or default_db_path(), items, mode="upsert")
+    return {
+        "source": "Google Trends",
+        "geo": geo,
+        "series": len(items),
+        "observations": sum(len(points) for _, points, _ in items),
+        "details": details,
+        "failed": failed,
+    }
+
 def _date_arg(value: str) -> date:
     try:
         return date.fromisoformat(value)
@@ -1158,6 +1457,13 @@ def main(argv: list[str] | None = None) -> int:
     pihps.add_argument("--db", type=Path, default=default_db_path())
     pihps.add_argument("--start", type=_date_arg, default=None)
     pihps.add_argument("--end", type=_date_arg, default=None)
+    trends = subparsers.add_parser(
+        "trends", help="Ambil indeks minat pencarian publik Google Trends per kategori"
+    )
+    trends.add_argument("--db", type=Path, default=default_db_path())
+    trends.add_argument("--geo", default="ID")
+    trends.add_argument("--start", type=_date_arg, default=None)
+    trends.add_argument("--end", type=_date_arg, default=None)
 
     args = parser.parse_args(argv)
     try:
@@ -1185,12 +1491,19 @@ def main(argv: list[str] | None = None) -> int:
             summary = ingest_pihps(
                 args.db, start_date=args.start, end_date=args.end
             )
+        elif args.command == "trends":
+            summary = ingest_trends(
+                args.db,
+                geo=args.geo,
+                start_date=args.start,
+                end_date=args.end,
+            )
         else:
             summary = ingest_sku(args.db, args.watchlist, as_of=args.date)
     except CLI_ERRORS as error:
         print(f"ingest failed: {error}", file=sys.stderr)
         return 1
     print(json.dumps(summary, indent=2))
-    if args.command in {"sku", "pihps"} and summary.get("failed"):
+    if args.command in {"sku", "pihps", "trends"} and summary.get("failed"):
         return 1
     return 0

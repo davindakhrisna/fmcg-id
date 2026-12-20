@@ -13,7 +13,9 @@ Aplikasi tersedia untuk Windows, macOS, dan Linux.
 - Halaman Price untuk price analysis per seri, halaman Demand untuk analisis permintaan, halaman Cross-series untuk analisis lintas seri, dan halaman Settings.
 - Frekuensi daily, monthly, dan quarterly tidak dicampur dalam satu seri, chart, tabel, atau input forecast.
 - Forecast lokal TimesFM 3.0 dengan 9 kuantil (`q10` sampai `q90`) dan horizon per frekuensi.
-- Demand analysis menampilkan sinyal permintaan rumah tangga, pendapatan emiten FMCG, keranjang harga ritel, dan tekanan harga pangan.
+- Demand analysis menampilkan sinyal permintaan rumah tangga, kategori makanan & minuman, kecantikan, kesehatan, ibu & bayi, sinyal tema seperti masak di rumah vs makan di luar dan lipstick effect, pendapatan emiten FMCG, keranjang harga ritel, serta tekanan harga pangan.
+- Analisis periode di halaman Demand bisa membandingkan periode bulanan pilihan (misalnya 2026-01 sampai 2026-04) terhadap periode sebelumnya dengan panjang sama.
+- Sumber Google Trends publik gratis tanpa key menyediakan indeks minat pencarian bulanan 2016 sampai sekarang untuk 28 kata kunci FMCG Indonesia. Angka ini proksi minat pencarian, bukan data penjualan.
 - Analisis lintas seri: perubahan window, perubahan 1 tahun, volatilitas tahunan dengan metadata kalender eksplisit, cakupan forecast, ringkasan per lensa, dan margin emiten.
 - Tabel Series dan FMCG ticker margins di halaman Cross-series memakai area gulir dengan header lengket saat baris lebih dari sekitar 10 item.
 - Ekspor CSV: ringkasan, observasi, forecast, margin emiten, serta observasi dan forecast per seri. Pemisah CSV bisa dipilih koma atau titik koma.
@@ -29,7 +31,8 @@ Sumber data nyata yang sudah tersedia di sidecar:
 
 | Lensa | Sumber | Perintah ingest | Catatan |
 | --- | --- | --- | --- |
-| A | PIHPS Bank Indonesia | `uv run open-fmcg-ingest pihps` | Harga harian komoditas pangan utama dari endpoint publik PIHPS, saat ini jendela terbaru yang dipublikasikan halaman PIHPS |
+| A | PIHPS Bank Indonesia | `uv run open-fmcg-ingest pihps` | Histori harga harian komoditas pangan utama dari endpoint tabel PIHPS, tersedia sejak 2017 sampai hari ini |
+| A | Google Trends Indonesia | `uv run open-fmcg-ingest trends` | Indeks minat pencarian bulanan publik 0-100 untuk kategori makanan & minuman, kecantikan, kesehatan, dan ibu & bayi. Gratis, publik, tanpa paywall dan tanpa API key. Bukan data penjualan |
 | A, B | Yahoo Finance | `uv run open-fmcg-ingest yahoo --range 10y` | Harga saham IDX FMCG, komoditas global, dan kurs USD/IDR. Bukan sumber primer BEI, provenance dicatat per seri |
 | A, B, C | CSV resmi atau ekspor vendor | `uv run open-fmcg-ingest csv --file data.csv --series-id ... --calendar trading` | Wajib mencatat `--source` yang jujur; dipakai untuk data BPS, BI, BEI, atau data permintaan |
 | C | Halaman produk publik berformat JSON-LD | `uv run open-fmcg-ingest sku --watchlist watchlist.json` | Scrape harga satu titik per hari dari URL watchlist yang kamu tentukan. Untuk volume penjualan atau realtime penuh dibutuhkan API resmi marketplace atau layanan scraping berbayar |
@@ -59,6 +62,15 @@ uv run open-fmcg-ingest csv \
   --category permintaan \
   --calendar calendar
 ```
+
+Selain CSV, kata kunci Google Trends sudah tersedia lewat:
+
+```bash
+cd sidecar
+uv run open-fmcg-ingest trends
+```
+
+Default geo `ID`, periode mulai 2016-01-01 sampai hari ini, dan disimpan sebagai seri monthly lensa A dengan kategori `makanan & minuman`, `kecantikan`, `kesehatan`, atau `ibu & bayi`.
 
 Setelah seri diimpor, buka halaman Demand atau jalankan ulang snapshot web preview.
 
@@ -175,6 +187,7 @@ Semua perintah sidecar dijalankan dari folder `sidecar`:
 cd sidecar
 uv run open-fmcg-init --db ../desktop/data/open-fmcg.duckdb --purge-sample
 uv run open-fmcg-ingest pihps
+uv run open-fmcg-ingest trends
 uv run open-fmcg-ingest yahoo --range 10y
 uv run open-fmcg-fetch-model
 uv run open-fmcg-forecast
@@ -200,15 +213,18 @@ Format CSV untuk `open-fmcg-ingest csv` membutuhkan kolom `ts` (`YYYY-MM-DD`) da
 Halaman Demand merangkum:
 
 - Sinyal penjualan riil (IPR), keyakinan konsumen (SK), inflasi IHK, median pendapatan emiten FMCG, dan median perubahan keranjang SKU ritel.
+- Ringkasan kategori makanan & minuman, kecantikan, kesehatan, dan ibu & bayi dengan pemilih periode mulai dan sampai. Default memakai empat bulan terakhir; pilih 2026-01 sampai 2026-04 untuk membandingkan periode Januari-April 2026 terhadap periode sebelumnya.
+- Sinyal tema: masak di rumah, makan di luar, lipstick effect, kebutuhan pokok, kemasan hemat, perawatan diri, konsumsi harian, kesehatan dasar, dan tumbuh kembang. Setiap tema menampilkan median perubahan periode, breadth, serta seri naik dan turun teratas.
 - Tabel indikator permintaan yang bisa diklik untuk membuka chart di halaman Price.
 - Tabel tekanan harga pangan dari seri lensa A kategori harga pangan.
 - Tabel pendapatan emiten FMCG dari seri lensa B.
+- Catatan di UI menegaskan bahwa indeks Google Trends adalah proksi minat pencarian publik, bukan angka penjualan.
 
 Jika seri indikator belum diimpor, halaman menampilkan empty state yang menjelaskan cara menambah seri demand.
 
 ### Cross-series
 
-- Tabel semua seri dengan filter lensa, filter frekuensi, pencarian, sorting kolom, dan unit pada sel nilai terakhir.
+- Tabel semua seri dengan filter lensa, kategori, frekuensi, pencarian, sorting kolom, dan unit pada sel nilai terakhir.
 - Tabel Series dan FMCG ticker margins memiliki scrollbar internal saat isinya panjang, dengan header kolom tetap terlihat.
 - Tabel margin menampilkan sumber seri pendapatan dan laba bersih, termasuk penanda `(sample)` bila ada.
 - Tombol ekspor ringkasan, observasi, forecast, dan margin CSV mengikuti filter aktif dan pilihan pemisah koma atau titik koma.

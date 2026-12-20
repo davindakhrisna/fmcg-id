@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { SeriesAnalysis, TickerMargin } from "./analysis";
-import { buildDemandOverview, isDemandSeries } from "./demand";
+import {
+	buildDemandOverview,
+	buildDemandPeriodOverview,
+	demandMonths,
+	isDemandSeries,
+	periodGrowthPct,
+	trendTheme,
+} from "./demand";
+import type { SeriesBundle } from "./data";
 import type { SeriesMeta } from "./types";
 
 function meta(overrides: Partial<SeriesMeta> = {}): SeriesMeta {
@@ -77,6 +85,15 @@ describe("isDemandSeries", () => {
 					id: "a:demand:volume-ritel",
 					title: "Volume ritel",
 					category: "permintaan",
+				}),
+			),
+		).toBe(true);
+		expect(
+			isDemandSeries(
+				meta({
+					id: "a:trends:beauty:lipstick-effect:parfum",
+					title: "Tren pencarian parfum",
+					category: "kecantikan",
 				}),
 			),
 		).toBe(true);
@@ -182,6 +199,59 @@ describe("buildDemandOverview", () => {
 		expect(overview.latestDate).toBe("2026-11-01");
 	});
 
+	it("summarizes demand categories and trend themes with top movers", () => {
+		const rows: SeriesAnalysis[] = [
+			analysis({
+				meta: meta({
+					id: "a:trends:beauty:lipstick-effect:parfum",
+					title: "Tren pencarian parfum",
+					category: "kecantikan",
+				}),
+				changeWindowPct: 12.5,
+			}),
+			analysis({
+				meta: meta({
+					id: "a:trends:beauty:lipstick-effect:foundation",
+					title: "Tren pencarian foundation",
+					category: "kecantikan",
+				}),
+				changeWindowPct: -4.0,
+			}),
+			analysis({
+				meta: meta({
+					id: "a:trends:fnb:masak-rumah:kopi",
+					title: "Tren pencarian kopi",
+					category: "makanan & minuman",
+				}),
+				changeWindowPct: 8.0,
+			}),
+			analysis({
+				meta: meta({
+					id: "a:trends:fnb:makan-luar:kafe",
+					title: "Tren pencarian kafe",
+					category: "makanan & minuman",
+				}),
+				changeWindowPct: -2.0,
+			}),
+		];
+		expect(trendTheme(rows[0].meta)).toBe("lipstick-effect");
+		expect(trendTheme(meta())).toBeNull();
+		const overview = buildDemandOverview(rows, []);
+		const beauty = overview.categories.find((item) => item.key === "kecantikan");
+		expect(beauty?.count).toBe(2);
+		expect(beauty?.medianWindowPct).toBeCloseTo(4.25, 6);
+		expect(beauty?.up).toBe(1);
+		expect(beauty?.down).toBe(1);
+		expect(beauty?.topRiser?.meta.id).toContain("parfum");
+		expect(beauty?.topFaller?.meta.id).toContain("foundation");
+		const lipstick = overview.themes.find((item) => item.key === "lipstick-effect");
+		expect(lipstick?.count).toBe(2);
+		const homeCooking = overview.themes.find((item) => item.key === "masak-rumah");
+		expect(homeCooking?.medianWindowPct).toBe(8);
+	});
+});
+
+describe("buildDemandOverview empty", () => {
 	it("reports empty state when no series exist", () => {
 		const overview = buildDemandOverview([], []);
 		expect(overview.hasData).toBe(false);
@@ -189,5 +259,63 @@ describe("buildDemandOverview", () => {
 			true,
 		);
 		expect(overview.latestDate).toBeNull();
+	});
+});
+
+
+describe("demand period analysis", () => {
+	it("computes period growth against the previous equal-length period", () => {
+		const months = [
+			"2025-09-01",
+			"2025-10-01",
+			"2025-11-01",
+			"2025-12-01",
+			"2026-01-01",
+			"2026-02-01",
+			"2026-03-01",
+			"2026-04-01",
+		];
+		const observations = months.map((ts, index) => ({
+			ts,
+			value: index < 4 ? 100 : 150,
+		}));
+		const bundle: SeriesBundle = {
+			meta: meta({
+				id: "a:trends:fnb:masak-rumah:kopi",
+				title: "Tren pencarian kopi",
+				category: "makanan & minuman",
+				frequency: "monthly",
+			}),
+			observations,
+			forecast: [],
+		};
+		expect(periodGrowthPct(bundle, "2026-01", "2026-04")).toBeCloseTo(50, 6);
+		expect(periodGrowthPct(bundle, "2025-09", "2025-12")).toBeNull();
+		const bundles = new Map([[bundle.meta.id, bundle]]);
+		const analyses = [analysis({ meta: bundle.meta, changeWindowPct: 50 })];
+		expect(demandMonths(analyses, bundles)).toEqual([
+			"2025-09",
+			"2025-10",
+			"2025-11",
+			"2025-12",
+			"2026-01",
+			"2026-02",
+			"2026-03",
+			"2026-04",
+		]);
+		const overview = buildDemandPeriodOverview(
+			analyses,
+			bundles,
+			"2026-01",
+			"2026-04",
+		);
+		const fnb = overview.categories.find(
+			(group) => group.key === "makanan & minuman",
+		);
+		expect(fnb?.medianGrowthPct).toBeCloseTo(50, 6);
+		expect(fnb?.up).toBe(1);
+		expect(fnb?.topRiser?.meta.id).toContain("kopi");
+		const theme = overview.themes.find((group) => group.key === "masak-rumah");
+		expect(theme?.medianGrowthPct).toBeCloseTo(50, 6);
 	});
 });

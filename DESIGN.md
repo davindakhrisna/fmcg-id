@@ -172,9 +172,11 @@ Sync section:
 
 The Demand workspace is the counterpart to price analysis and uses the same ledger shell.
 
-- Header: title, subtitle, and a fact strip with indicator count, ticker count, SKU count, and data as of date.
+- Header: title, subtitle, a short proxy note (Google Trends indices are public search interest, not sales), and a fact strip with indicator count, ticker count, SKU count, and data as of date.
 - Signal band: five ruled cells in one row on desktop (three columns below `1080px`, two columns below `760px`): Real sales (IPR), Consumer confidence (SK), CPI inflation (YoY), FMCG revenue growth (median), and Retail SKU basket (median). Each cell shows its value, change context, source, and a link to the source series when one exists. A missing signal renders `-`, never a fabricated value.
-- Demand indicators table: every series that matches demand metadata (lens A with `category` `permintaan` or `demand`, id prefix `a:demand:` or `a:permintaan:`, or recognized IPR/SK ids/titles). Clicking a title opens Price.
+- Category summary: four ruled cells for food & beverage, beauty, health, and mother & baby. The section header includes start and end month selects over available monthly demand data; default is the latest four months. Each cell shows median growth against the previous equal-length period, breadth, and top riser/faller links.
+- Theme signals: ruled cells for themes parsed from trend series IDs (`masak-rumah`, `makan-luar`, `lipstick-effect`, `kebutuhan-pokok`, `kemasan-hemat`, `perawatan-diri`, `konsumsi-harian`, `kesehatan-dasar`, `tumbuh-kembang`). Cells use the same period comparison and show median growth, breadth, and top riser/faller.
+- Demand indicators table: every series that matches demand metadata (lens A with category `permintaan`, `demand`, `makanan & minuman`, `kecantikan`, `kesehatan`, or `ibu & bayi`; id prefix `a:demand:`, `a:permintaan:`, or `a:trends:`; or recognized IPR/SK ids/titles). Clicking a title opens Price.
 - Food price pressure table: lens A food price series ordered by absolute window change, with the series unit in the latest value cell.
 - FMCG revenue growth table: quarterly margins derived from lens B revenue and net profit series, with source column.
 - Tables reuse the Cross-series scroll region, sticky header, numeric alignment, and mono styling. Empty data renders a plain empty state explaining how to ingest demand series.

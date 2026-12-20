@@ -218,6 +218,8 @@ const messages: Record<Locale, Record<string, string>> = {
 		"analysis.filterFrequency": "Frekuensi",
 		"analysis.filterAllLenses": "Semua lensa",
 		"analysis.filterAllFrequencies": "Semua frekuensi",
+		"analysis.filterCategory": "Kategori",
+		"analysis.filterAllCategories": "Semua kategori",
 		"analysis.sortAsc": "naik",
 		"analysis.sortDesc": "turun",
 		"analysis.col.series": "Seri",
@@ -282,6 +284,36 @@ const messages: Record<Locale, Record<string, string>> = {
 		"demand.col.year": "1 tahun",
 		"demand.col.forecast": "Δ proyeksi",
 		"demand.col.source": "Sumber",
+		"demand.proxyNote":
+			"Seri tren pencarian Google Trends adalah indeks minat pencarian publik 0-100, bukan angka penjualan.",
+		"demand.factCategories": "{count} kategori",
+		"demand.categoryTitle": "Ringkasan kategori",
+		"demand.categorySubtitle":
+			"Median perubahan sinyal permintaan per kategori pada window 3 bulan dan 1 tahun.",
+		"demand.themeTitle": "Sinyal tema",
+		"demand.themeSubtitle":
+			"Perbandingan tema dari seri tren pencarian dan data permintaan.",
+		"demand.topRiser": "Naik teratas",
+		"demand.topFaller": "Turun teratas",
+		"demand.categoryEmpty": "Belum ada seri untuk kategori ini.",
+		"demand.periodStart": "Mulai",
+		"demand.periodEnd": "Sampai",
+		"demand.periodGrowth": "Perubahan periode",
+		"demand.periodComparison":
+			"Perbandingan {start} sampai {end} terhadap periode sebelumnya dengan panjang sama (data bulanan).",
+		"demand.category.makanan-minuman": "Makanan & minuman",
+		"demand.category.kecantikan": "Kecantikan",
+		"demand.category.kesehatan": "Kesehatan",
+		"demand.category.ibu-bayi": "Ibu & bayi",
+		"demand.theme.masak-rumah": "Masak di rumah",
+		"demand.theme.makan-luar": "Makan di luar",
+		"demand.theme.lipstick-effect": "Lipstick effect",
+		"demand.theme.kebutuhan-pokok": "Kebutuhan pokok",
+		"demand.theme.kemasan-hemat": "Kemasan hemat",
+		"demand.theme.perawatan-diri": "Perawatan diri",
+		"demand.theme.konsumsi-harian": "Konsumsi harian",
+		"demand.theme.kesehatan-dasar": "Kesehatan dasar",
+		"demand.theme.tumbuh-kembang": "Tumbuh kembang",
 		"export.summaryButton": "Ekspor ringkasan CSV",
 		"export.observationsButton": "Ekspor observasi CSV",
 		"export.forecastsButton": "Ekspor forecast CSV",
@@ -513,6 +545,8 @@ const messages: Record<Locale, Record<string, string>> = {
 		"analysis.filterFrequency": "Frequency",
 		"analysis.filterAllLenses": "All lenses",
 		"analysis.filterAllFrequencies": "All frequencies",
+		"analysis.filterCategory": "Category",
+		"analysis.filterAllCategories": "All categories",
 		"analysis.sortAsc": "asc",
 		"analysis.sortDesc": "desc",
 		"analysis.col.series": "Series",
@@ -577,6 +611,36 @@ const messages: Record<Locale, Record<string, string>> = {
 		"demand.col.year": "1 year",
 		"demand.col.forecast": "Forecast Δ",
 		"demand.col.source": "Source",
+		"demand.proxyNote":
+			"Google Trends search interest series are public 0-100 interest indices, not sales figures.",
+		"demand.factCategories": "{count} categories",
+		"demand.categoryTitle": "Category summary",
+		"demand.categorySubtitle":
+			"Median demand signal change per category over the 3-month window and 1 year.",
+		"demand.themeTitle": "Theme signals",
+		"demand.themeSubtitle":
+			"Theme comparison from search interest and demand series.",
+		"demand.topRiser": "Top riser",
+		"demand.topFaller": "Top faller",
+		"demand.categoryEmpty": "No series for this category yet.",
+		"demand.periodStart": "Start",
+		"demand.periodEnd": "End",
+		"demand.periodGrowth": "Period change",
+		"demand.periodComparison":
+			"Comparison of {start} to {end} against the prior period of equal length (monthly data).",
+		"demand.category.makanan-minuman": "Food & beverage",
+		"demand.category.kecantikan": "Beauty",
+		"demand.category.kesehatan": "Health",
+		"demand.category.ibu-bayi": "Mother & baby",
+		"demand.theme.masak-rumah": "Home cooking",
+		"demand.theme.makan-luar": "Eating out",
+		"demand.theme.lipstick-effect": "Lipstick effect",
+		"demand.theme.kebutuhan-pokok": "Essentials",
+		"demand.theme.kemasan-hemat": "Value packs",
+		"demand.theme.perawatan-diri": "Personal care",
+		"demand.theme.konsumsi-harian": "Daily consumption",
+		"demand.theme.kesehatan-dasar": "Basic health",
+		"demand.theme.tumbuh-kembang": "Child development",
 		"export.summaryButton": "Export summary CSV",
 		"export.observationsButton": "Export observations CSV",
 		"export.forecastsButton": "Export forecasts CSV",
@@ -603,6 +667,10 @@ const CATEGORY_EN: Record<string, string> = {
 	"SKU ritel": "retail SKUs",
 	permintaan: "demand",
 	demand: "demand",
+	"makanan & minuman": "food & beverage",
+	kecantikan: "beauty",
+	kesehatan: "health",
+	"ibu & bayi": "mother & baby",
 	lainnya: "others",
 };
 
@@ -614,6 +682,10 @@ const CATEGORY_ID: Record<string, string> = {
 	"financial statements": "laporan keuangan",
 	"retail SKUs": "SKU ritel",
 	demand: "permintaan",
+	"food & beverage": "makanan & minuman",
+	beauty: "kecantikan",
+	health: "kesehatan",
+	"mother & baby": "ibu & bayi",
 	others: "lainnya",
 };
 
@@ -672,6 +744,8 @@ export function seriesTitle(title: string, locale: Locale): string {
 	if (revenue) return `${revenue[1]} - quarterly revenue`;
 	const profit = /^(.+) - Laba bersih kuartalan$/.exec(title);
 	if (profit) return `${profit[1]} - quarterly net profit`;
+	const trend = /^Tren pencarian (.+)$/.exec(title);
+	if (trend) return `Search interest: ${trend[1]}`;
 	return title;
 }
 

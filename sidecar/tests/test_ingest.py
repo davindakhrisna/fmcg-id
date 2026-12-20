@@ -9,10 +9,12 @@ import pytest
 from open_fmcg_forecast.ingest import (
     PIHPS_SPECS,
     RateLimitedFetcher,
+    TrendSpec,
     _parse_price,
     extract_jsonld_price,
     extract_pihps_temp_id,
     ingest_csv,
+    ingest_trends,
     ingest_pihps,
     ingest_sku,
     ingest_yahoo,
@@ -22,6 +24,7 @@ from open_fmcg_forecast.ingest import (
     parse_pihps_chart,
     parse_pihps_grid,
     parse_pihps_ref,
+    parse_trends_timeline,
     parse_yahoo_chart,
 )
 from open_fmcg_forecast.seed import init_database, run_seed
@@ -797,3 +800,116 @@ def test_init_database_purges_sample_series(tmp_path: Path) -> None:
     with duckdb.connect(str(db_path)) as conn:
         assert conn.execute("SELECT COUNT(*) FROM series").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0] == 0
+
+
+class FakeTrendsClient:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def fetch_text(self, url: str) -> str:
+        self.calls.append(url)
+        if "/api/explore" in url:
+            return (
+                ")]}'\n"
+                + json.dumps(
+                    {
+                        "widgets": [
+                            {
+                                "id": "TIMESERIES",
+                                "request": {"time": "2016-01-01 2016-03-01"},
+                                "token": "trend-token",
+                            }
+                        ]
+                    }
+                )
+            )
+        if "/widgetdata/multiline" in url:
+            return (
+                ")]}'\n"
+                + json.dumps(
+                    {
+                        "default": {
+                            "timelineData": [
+                                {
+                                    "time": 1451606400,
+                                    "value": [50, 20],
+                                },
+                                {
+                                    "time": 1454284800,
+                                    "value": [100, 40],
+                                },
+                                {
+                                    "time": 1456790400,
+                                    "value": [75, 30],
+                                },
+                            ]
+                        }
+                    }
+                )
+            )
+        raise AssertionError(f"unexpected URL: {url}")
+
+
+def test_parse_trends_timeline_aggregates_and_scales() -> None:
+    payload = (
+        ")]}'\n"
+        + json.dumps(
+            {
+                "default": {
+                    "timelineData": [
+                        {"time": 1451606400, "value": [40]},
+                        {"time": 1452211200, "value": [60]},
+                        {"time": 1454284800, "value": [100]},
+                    ]
+                }
+            }
+        )
+    )
+    result = parse_trends_timeline(payload, ["kopi"])
+    assert result["kopi"] == [
+        (date(2016, 1, 1), 50.0),
+        (date(2016, 2, 1), 100.0),
+    ]
+
+
+def test_ingest_trends_writes_monthly_category_series(tmp_path: Path) -> None:
+    db_path = tmp_path / "trends.duckdb"
+    specs = [
+        TrendSpec("kopi", "makanan & minuman", "masak-rumah"),
+        TrendSpec("mi instan", "makanan & minuman", "masak-rumah"),
+    ]
+    client = FakeTrendsClient()
+    summary = ingest_trends(
+        db_path,
+        specs=specs,
+        client=client,
+        start_date=date(2016, 1, 1),
+        end_date=date(2016, 3, 1),
+    )
+    assert summary["series"] == 2
+    assert summary["failed"] == []
+    assert any("api/explore" in call for call in client.calls)
+    assert any("api/widgetdata/multiline" in call for call in client.calls)
+    with duckdb.connect(str(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT id, lens, frequency, category, unit, source, calendar "
+            "FROM series ORDER BY id"
+        ).fetchall()
+        observations = conn.execute(
+            "SELECT series_id, ts, value FROM observations "
+            "WHERE series_id LIKE '%kopi' ORDER BY ts"
+        ).fetchall()
+    assert rows[0] == (
+        "a:trends:fnb:masak-rumah:kopi",
+        "A",
+        "monthly",
+        "makanan & minuman",
+        "indeks",
+        'Google Trends | ID | keyword "kopi" | indeks relatif 0-100',
+        "calendar",
+    )
+    assert [(str(ts), value) for _, ts, value in observations] == [
+        ("2016-01-01", 50.0),
+        ("2016-02-01", 100.0),
+        ("2016-03-01", 75.0),
+    ]

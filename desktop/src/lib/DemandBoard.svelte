@@ -1,7 +1,11 @@
 <script lang="ts">
 import { analyzeDashboard, computeTickerMargins } from "../lib/analysis";
 import type { SeriesBundle } from "../lib/data";
-import { buildDemandOverview } from "../lib/demand";
+import {
+	buildDemandOverview,
+	buildDemandPeriodOverview,
+	demandMonths,
+} from "../lib/demand";
 import {
 	changeWindowLabel,
 	deltaDirection,
@@ -32,6 +36,58 @@ let analyses = $derived(analyzeDashboard(dashboard, bundles));
 let margins = $derived(computeTickerMargins(bundles));
 let overview = $derived(buildDemandOverview(analyses, margins));
 let skuCount = $derived(analyses.filter((row) => row.meta.lens === "C").length);
+let availableMonths = $derived(demandMonths(analyses, bundles));
+let periodStart = $state("");
+let periodEnd = $state("");
+
+$effect(() => {
+	const months = availableMonths;
+	if (months.length < 2) return;
+	if (
+		!months.includes(periodStart) ||
+		!months.includes(periodEnd) ||
+		periodStart > periodEnd
+	) {
+		const endIndex = months.length - 1;
+		periodStart = months[Math.max(0, endIndex - 3)];
+		periodEnd = months[endIndex];
+	}
+});
+
+let periodOverview = $derived(
+	availableMonths.length > 1 &&
+		periodStart &&
+		periodEnd &&
+		periodStart <= periodEnd
+		? buildDemandPeriodOverview(analyses, bundles, periodStart, periodEnd)
+		: null,
+);
+let categoryGroups = $derived(
+	periodOverview
+		? periodOverview.categories.map((group) => ({
+				...group,
+				medianWindowPct: group.medianGrowthPct,
+				median1yPct: null,
+			}))
+		: overview.categories,
+);
+let themeGroups = $derived(
+	periodOverview
+		? periodOverview.themes.map((group) => ({
+				...group,
+				medianWindowPct: group.medianGrowthPct,
+				median1yPct: null,
+			}))
+		: overview.themes,
+);
+let categorySubtitle = $derived(
+	periodOverview
+		? t(locale, "demand.periodComparison", {
+				start: periodStart,
+				end: periodEnd,
+			})
+		: t(locale, "demand.categorySubtitle"),
+);
 
 function signalLabel(key: string): string {
 	return t(
@@ -63,6 +119,18 @@ function openPriceSeries(ticker: string) {
 function openSeries(id: string | null) {
 	if (id) onSelectSeries(id);
 }
+
+function categoryKey(category: string): string {
+	if (category === "makanan & minuman") return "makanan-minuman";
+	if (category === "kecantikan") return "kecantikan";
+	if (category === "kesehatan") return "kesehatan";
+	if (category === "ibu & bayi") return "ibu-bayi";
+	return category;
+}
+
+function pctOrDash(value: number | null): string {
+	return value === null ? "-" : formatPctChange(value, locale);
+}
 </script>
 
 <div class="demand-board">
@@ -91,6 +159,8 @@ function openSeries(id: string | null) {
 			})}
 		</span>
 	</div>
+
+	<p class="proxy-note">{t(locale, "demand.proxyNote")}</p>
 
 	{#if !overview.hasData}
 		<div class="empty-state">
@@ -178,6 +248,174 @@ function openSeries(id: string | null) {
 				</article>
 			{/each}
 		</section>
+
+		<section class="section" aria-labelledby="demand-category-title">
+			<div class="section-head">
+				<div>
+					<h2 id="demand-category-title" class="panel-title">
+						{t(locale, "demand.categoryTitle")}
+					</h2>
+					<p class="section-count">{categorySubtitle}</p>
+				</div>
+				{#if availableMonths.length > 1}
+					<div class="period-controls">
+						<label>
+							<span>{t(locale, "demand.periodStart")}</span>
+							<select
+								bind:value={periodStart}
+								aria-label={t(locale, "demand.periodStart")}
+							>
+								{#each availableMonths as month (month)}
+									<option value={month}>{month}</option>
+								{/each}
+							</select>
+						</label>
+						<label>
+							<span>{t(locale, "demand.periodEnd")}</span>
+							<select
+								bind:value={periodEnd}
+								aria-label={t(locale, "demand.periodEnd")}
+							>
+								{#each availableMonths as month (month)}
+									<option value={month}>{month}</option>
+								{/each}
+							</select>
+						</label>
+					</div>
+				{/if}
+			</div>
+			<div class="category-grid">
+				{#each categoryGroups as group (group.key)}
+					<article class="group-cell">
+						<div class="group-head">
+							<h3>{t(locale, `demand.category.${categoryKey(group.key)}`)}</h3>
+							<span class="mono group-count">
+								{t(locale, "demand.seriesCount", { count: group.count })}
+							</span>
+						</div>
+						{#if group.count === 0}
+							<p class="group-empty">{t(locale, "demand.categoryEmpty")}</p>
+						{:else}
+							<p class="group-value">{pctOrDash(group.medianWindowPct)}</p>
+							<div class="group-meta mono">
+								<span>
+									{periodOverview
+										? t(locale, "demand.periodGrowth")
+										: t(locale, "window.monthly")}
+								</span>
+								<span class="sep">|</span>
+								<span>{t(locale, "demand.breadth", { up: group.up, down: group.down })}</span>
+								{#if !periodOverview}
+									<span class="sep">|</span>
+									<span class={["delta", deltaDirection(group.median1yPct)]}>
+										{pctOrDash(group.median1yPct)}
+									</span>
+									<span>1Y</span>
+								{/if}
+							</div>
+							<div class="group-movers">
+								{#if group.topRiser}
+									<button
+										type="button"
+										class="mover-link"
+										onclick={() => openSeries(group.topRiser?.meta.id ?? null)}
+									>
+										<span>{t(locale, "demand.topRiser")}:</span>
+										{seriesTitle(group.topRiser.meta.title, locale)}
+										<span class={["delta", deltaDirection(group.topRiserGrowthPct)]}>
+											{pctOrDash(group.topRiserGrowthPct)}
+										</span>
+									</button>
+								{/if}
+								{#if group.topFaller}
+									<button
+										type="button"
+										class="mover-link"
+										onclick={() => openSeries(group.topFaller?.meta.id ?? null)}
+									>
+										<span>{t(locale, "demand.topFaller")}:</span>
+										{seriesTitle(group.topFaller.meta.title, locale)}
+										<span class={["delta", deltaDirection(group.topFallerGrowthPct)]}>
+											{pctOrDash(group.topFallerGrowthPct)}
+										</span>
+									</button>
+								{/if}
+							</div>
+						{/if}
+					</article>
+				{/each}
+			</div>
+		</section>
+
+		{#if themeGroups.length > 0}
+			<section class="section" aria-labelledby="demand-theme-title">
+				<div class="section-head">
+					<div>
+						<h2 id="demand-theme-title" class="panel-title">
+							{t(locale, "demand.themeTitle")}
+						</h2>
+						<p class="section-count">{categorySubtitle}</p>
+					</div>
+				</div>
+				<div class="category-grid theme-grid">
+					{#each themeGroups as group (group.key)}
+						<article class="group-cell">
+							<div class="group-head">
+								<h3>{t(locale, `demand.theme.${group.key}`)}</h3>
+								<span class="mono group-count">
+									{t(locale, "demand.seriesCount", { count: group.count })}
+								</span>
+							</div>
+							<p class="group-value">{pctOrDash(group.medianWindowPct)}</p>
+							<div class="group-meta mono">
+								<span>
+									{periodOverview
+										? t(locale, "demand.periodGrowth")
+										: t(locale, "window.monthly")}
+								</span>
+								<span class="sep">|</span>
+								<span>{t(locale, "demand.breadth", { up: group.up, down: group.down })}</span>
+								{#if !periodOverview}
+									<span class="sep">|</span>
+									<span class={["delta", deltaDirection(group.median1yPct)]}>
+										{pctOrDash(group.median1yPct)}
+									</span>
+									<span>1Y</span>
+								{/if}
+							</div>
+							<div class="group-movers">
+								{#if group.topRiser}
+									<button
+										type="button"
+										class="mover-link"
+										onclick={() => openSeries(group.topRiser?.meta.id ?? null)}
+									>
+										<span>{t(locale, "demand.topRiser")}:</span>
+										{seriesTitle(group.topRiser.meta.title, locale)}
+										<span class={["delta", deltaDirection(group.topRiserGrowthPct)]}>
+											{pctOrDash(group.topRiserGrowthPct)}
+										</span>
+									</button>
+								{/if}
+								{#if group.topFaller}
+									<button
+										type="button"
+										class="mover-link"
+										onclick={() => openSeries(group.topFaller?.meta.id ?? null)}
+									>
+										<span>{t(locale, "demand.topFaller")}:</span>
+										{seriesTitle(group.topFaller.meta.title, locale)}
+										<span class={["delta", deltaDirection(group.topFallerGrowthPct)]}>
+											{pctOrDash(group.topFallerGrowthPct)}
+										</span>
+									</button>
+								{/if}
+							</div>
+						</article>
+					{/each}
+				</div>
+			</section>
+		{/if}
 
 		<section class="section" aria-labelledby="demand-indicators-title">
 			<div class="section-head">
@@ -512,6 +750,143 @@ function openSeries(id: string | null) {
 		color: var(--line-strong);
 	}
 
+	.proxy-note {
+		padding: 8px 12px;
+		border-left: 2px solid var(--amber);
+		background: var(--surface);
+		font-family: var(--mono);
+		font-size: 11px;
+		line-height: 1.45;
+		color: var(--muted);
+	}
+
+	.period-controls {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: flex-end;
+		gap: 10px;
+	}
+
+	.period-controls label {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+
+	.period-controls label > span {
+		font-family: var(--mono);
+		font-size: 11px;
+		line-height: 1.2;
+		color: var(--muted);
+	}
+
+	.period-controls select {
+		width: auto;
+		min-width: 116px;
+		height: 32px;
+	}
+
+	.category-grid {
+		display: grid;
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+		border-top: 1px solid var(--line);
+		border-bottom: 1px solid var(--line);
+	}
+
+	.group-cell {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		min-width: 0;
+		padding: 14px 16px;
+	}
+
+	.group-cell + .group-cell {
+		border-left: 1px solid var(--line);
+	}
+
+	.group-head {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 10px;
+	}
+
+	.group-head h3 {
+		font-family: var(--display);
+		font-size: 14px;
+		font-weight: 600;
+		line-height: 1.25;
+		color: var(--text);
+	}
+
+	.group-count {
+		font-size: 11px;
+		color: var(--muted);
+		white-space: nowrap;
+	}
+
+	.group-value {
+		font-family: var(--mono);
+		font-variant-numeric: tabular-nums;
+		font-size: 22px;
+		font-weight: 500;
+		line-height: 1.1;
+		color: var(--text);
+	}
+
+	.group-meta {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 4px 6px;
+		font-family: var(--mono);
+		font-size: 11px;
+		line-height: 1.4;
+		color: var(--muted);
+	}
+
+	.group-meta .delta {
+		font-size: 11px;
+	}
+
+	.group-movers {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		margin-top: auto;
+	}
+
+	.mover-link {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 5px;
+		width: 100%;
+		padding: 0;
+		border: 0;
+		border-radius: 0;
+		background: transparent;
+		color: var(--muted);
+		font-family: var(--mono);
+		font-size: 11px;
+		line-height: 1.4;
+		text-align: left;
+	}
+
+	.mover-link:hover {
+		color: var(--amber);
+	}
+
+	.mover-link .delta {
+		font-size: 11px;
+	}
+
+	.group-empty {
+		font-size: 12px;
+		color: var(--muted);
+	}
+
 	.signal-grid {
 		display: grid;
 		grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -774,6 +1149,18 @@ function openSeries(id: string | null) {
 	}
 
 	@media (max-width: 1080px) {
+		.category-grid {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+
+		.group-cell:nth-child(odd) {
+			border-left: 0;
+		}
+
+		.group-cell:nth-child(n + 3) {
+			border-top: 1px solid var(--line);
+		}
+
 		.signal-grid {
 			grid-template-columns: repeat(3, minmax(0, 1fr));
 		}
@@ -790,6 +1177,15 @@ function openSeries(id: string | null) {
 	@media (max-width: 760px) {
 		.demand-board {
 			padding: 20px 16px 32px;
+		}
+
+		.category-grid {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		.group-cell + .group-cell {
+			border-left: 0;
+			border-top: 1px solid var(--line);
 		}
 
 		.signal-grid {
