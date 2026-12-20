@@ -660,6 +660,7 @@ async function main() {
 				state = "state-123",
 				scope = "mcp:read",
 				pkceOverride,
+				extraHeaders = {},
 			} = {},
 		) {
 			const pair = pkceOverride ?? pkce();
@@ -689,7 +690,10 @@ async function main() {
 			postParams.set("password", password);
 			const response = await fetch(`${base}/oauth/authorize`, {
 				method: "POST",
-				headers: { "Content-Type": "application/x-www-form-urlencoded" },
+				headers: {
+					"Content-Type": "application/x-www-form-urlencoded",
+					...extraHeaders,
+				},
 				body: postParams,
 				redirect: "manual",
 			});
@@ -759,8 +763,19 @@ async function main() {
 		);
 		assert.equal(badClientResponse.status, 400);
 
-		const originGuard = await await getAuthorizationCode(publicClient);
+		const originGuard = await getAuthorizationCode(publicClient);
 		assert.equal(originGuard.response.status, 302);
+		const chatgptOriginFlow = await getAuthorizationCode(publicClient, {
+			extraHeaders: {
+				Origin: "https://chatgpt.com",
+				"Sec-Fetch-Site": "cross-site",
+			},
+		});
+		assert.equal(chatgptOriginFlow.response.status, 302);
+		const nullOriginFlow = await getAuthorizationCode(publicClient, {
+			extraHeaders: { Origin: "null" },
+		});
+		assert.equal(nullOriginFlow.response.status, 302);
 
 		// --- PKCE, resource validation, code replay family revoke ---
 		const flow = await getAuthorizationCode(publicClient);
@@ -876,6 +891,15 @@ async function main() {
 				"Access-Control-Request-Headers": "authorization, content-type",
 			},
 		});
+		const chatgptPreflight = await fetch(`${base}/mcp`, {
+			method: "OPTIONS",
+			headers: { Origin: "https://chatgpt.com" },
+		});
+		assert.equal(chatgptPreflight.status, 204);
+		assert.equal(
+			chatgptPreflight.headers.get("access-control-allow-origin"),
+			"https://chatgpt.com",
+		);
 		assert.equal(preflightAllowed.status, 204);
 		assert.equal(
 			preflightAllowed.headers.get("access-control-allow-origin"),

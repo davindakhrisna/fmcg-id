@@ -629,10 +629,17 @@ async function handleRpc(
 
 export const mcpRoutes = new Hono<{ Bindings: Env }>();
 
+const BUILTIN_ALLOWED_ORIGINS = new Set([
+	"https://chatgpt.com",
+	"https://www.chatgpt.com",
+	"https://chat.openai.com",
+	"https://platform.openai.com",
+]);
+
 function isAllowedOrigin(c: McpContext, origin: string): boolean {
 	const own = new URL(c.req.url);
 	const selfOrigin = `${own.protocol}//${own.host}`;
-	if (origin === selfOrigin) return true;
+	if (origin === selfOrigin || BUILTIN_ALLOWED_ORIGINS.has(origin)) return true;
 	const configured = (c.env.ALLOWED_ORIGINS ?? "")
 		.split(",")
 		.map((item) => item.trim())

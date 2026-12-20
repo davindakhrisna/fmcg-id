@@ -953,30 +953,6 @@ oauthRoutes.post("/oauth/authorize", async (c) => {
 		);
 	}
 	const origin = requestOrigin(c);
-	const requestOriginHeader = c.req.header("origin");
-	if (requestOriginHeader && requestOriginHeader !== origin) {
-		return htmlResponse(
-			c,
-			renderErrorPage(
-				"invalid_request",
-				OAUTH_COPY[initialLocale].originMismatch,
-				initialLocale,
-			),
-			403,
-		);
-	}
-	const fetchSite = c.req.header("sec-fetch-site");
-	if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
-		return htmlResponse(
-			c,
-			renderErrorPage(
-				"invalid_request",
-				OAUTH_COPY[initialLocale].crossSite,
-				initialLocale,
-			),
-			403,
-		);
-	}
 
 	const parsed = await parseFormOrJson(c.req.raw);
 	if (!parsed.ok) {

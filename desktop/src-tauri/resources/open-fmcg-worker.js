@@ -8288,30 +8288,6 @@ oauthRoutes.post("/oauth/authorize", async (c) => {
     );
   }
   const origin = requestOrigin(c);
-  const requestOriginHeader = c.req.header("origin");
-  if (requestOriginHeader && requestOriginHeader !== origin) {
-    return htmlResponse(
-      c,
-      renderErrorPage(
-        "invalid_request",
-        OAUTH_COPY[initialLocale].originMismatch,
-        initialLocale
-      ),
-      403
-    );
-  }
-  const fetchSite = c.req.header("sec-fetch-site");
-  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
-    return htmlResponse(
-      c,
-      renderErrorPage(
-        "invalid_request",
-        OAUTH_COPY[initialLocale].crossSite,
-        initialLocale
-      ),
-      403
-    );
-  }
   const parsed = await parseFormOrJson(c.req.raw);
   if (!parsed.ok) {
     return htmlResponse(
@@ -9144,10 +9120,16 @@ async function handleRpc(env, raw2, _auth) {
 }
 __name(handleRpc, "handleRpc");
 var mcpRoutes = new Hono3();
+var BUILTIN_ALLOWED_ORIGINS = /* @__PURE__ */ new Set([
+  "https://chatgpt.com",
+  "https://www.chatgpt.com",
+  "https://chat.openai.com",
+  "https://platform.openai.com"
+]);
 function isAllowedOrigin(c, origin) {
   const own = new URL(c.req.url);
   const selfOrigin = `${own.protocol}//${own.host}`;
-  if (origin === selfOrigin) return true;
+  if (origin === selfOrigin || BUILTIN_ALLOWED_ORIGINS.has(origin)) return true;
   const configured = (c.env.ALLOWED_ORIGINS ?? "").split(",").map((item) => item.trim()).filter(Boolean);
   return configured.includes(origin);
 }
