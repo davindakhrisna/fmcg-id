@@ -762,6 +762,10 @@ function exportMargins() {
 		color: var(--muted);
 	}
 
+	.fact-line > span {
+		white-space: nowrap;
+	}
+
 	.fact-line > span + span::before {
 		content: "|";
 		margin: 0 10px;
@@ -1109,15 +1113,6 @@ function exportMargins() {
 			padding: 20px 16px 32px;
 		}
 
-		.lens-grid {
-			grid-template-columns: minmax(0, 1fr);
-		}
-
-		.lens-cell + .lens-cell {
-			border-left: 0;
-			border-top: 1px solid var(--line);
-		}
-
 		.table-head {
 			align-items: flex-start;
 		}
@@ -1129,6 +1124,27 @@ function exportMargins() {
 		.filters .search-input {
 			flex: 1 1 200px;
 			width: auto;
+		}
+	}
+
+	@media (max-width: 820px) {
+		.lens-grid {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		.lens-cell + .lens-cell {
+			border-left: 0;
+			border-top: 1px solid var(--line);
+		}
+	}
+
+	@media (max-width: 640px) {
+		.fact-line {
+			gap: 2px 12px;
+		}
+
+		.fact-line > span + span::before {
+			display: none;
 		}
 	}
 </style>

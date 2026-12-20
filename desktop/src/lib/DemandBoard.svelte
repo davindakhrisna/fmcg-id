@@ -744,6 +744,10 @@ function pctOrDash(value: number | null): string {
 		color: var(--muted);
 	}
 
+	.fact-line > span {
+		white-space: nowrap;
+	}
+
 	.fact-line > span + span::before {
 		content: "|";
 		margin: 0 10px;
@@ -1179,6 +1183,14 @@ function pctOrDash(value: number | null): string {
 			padding: 20px 16px 32px;
 		}
 
+		.fact-line {
+			gap: 2px 12px;
+		}
+
+		.fact-line > span + span::before {
+			display: none;
+		}
+
 		.category-grid {
 			grid-template-columns: minmax(0, 1fr);
 		}
@@ -1202,6 +1214,11 @@ function pctOrDash(value: number | null): string {
 
 		.signal-cell:nth-child(n + 3) {
 			border-top: 1px solid var(--line);
+		}
+
+		.signal-cell:last-child:nth-child(odd) {
+			grid-column: 1 / -1;
+			border-left: 0;
 		}
 	}
 </style>

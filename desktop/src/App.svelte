@@ -1384,6 +1384,22 @@ async function handleDisconnectCloud() {
 		}
 	}
 
+	@media (max-width: 1000px) {
+		.chart-head {
+			grid-template-columns: minmax(0, 1fr);
+		}
+
+		.quote {
+			align-items: flex-start;
+			text-align: left;
+		}
+
+		.quote-meta,
+		.quote-export {
+			justify-content: flex-start;
+		}
+	}
+
 	@media (max-width: 760px) {
 		.brand-sub {
 			display: none;
@@ -1397,20 +1413,6 @@ async function handleDisconnectCloud() {
 			flex-direction: row;
 			align-items: baseline;
 			gap: 6px;
-		}
-
-		.chart-head {
-			grid-template-columns: minmax(0, 1fr);
-		}
-
-		.quote {
-			align-items: flex-start;
-			text-align: left;
-		}
-
-		.quote-meta,
-		.quote-export {
-			justify-content: flex-start;
 		}
 	}
 	@media (max-width: 520px) {

@@ -215,10 +215,17 @@ let groups = $derived.by(() => {
 		font-size: 11px;
 	}
 
-	@media (max-width: 900px) {
+	@media (max-width: 860px) {
 		.series-panel {
-			max-height: 264px;
+			max-height: 220px;
 			overflow-y: auto;
+			overscroll-behavior: contain;
+		}
+	}
+
+	@media (max-width: 560px) {
+		.series-panel {
+			max-height: 176px;
 		}
 	}
 </style>
