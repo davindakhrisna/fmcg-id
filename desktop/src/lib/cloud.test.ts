@@ -40,9 +40,9 @@ describe("computeCloudState", () => {
 	});
 
 	it("produces user-facing labels", () => {
-		expect(cloudStateLabel("offline")).toBe("Worker offline");
-		expect(cloudStateLabel("idle")).toBe("Cloud belum sinkron");
-		expect(cloudStateLabel("stale")).toBe("Cloud perlu push");
-		expect(cloudStateLabel("online")).toBe("Cloud tersinkron");
+		expect(cloudStateLabel("offline")).toBe("Disconnected");
+		expect(cloudStateLabel("idle")).toBe("Disconnected");
+		expect(cloudStateLabel("stale")).toBe("Connected (perlu push)");
+		expect(cloudStateLabel("online")).toBe("Connected");
 	});
 });

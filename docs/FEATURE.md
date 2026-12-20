@@ -45,6 +45,7 @@ Python sidecar (sidecar/, uv)
 | `desktop/src/lib/Select.svelte` | Shared accessible custom listbox dropdown used across all views |
 | `desktop/src/lib/GuidePage.svelte` | Detailed setup guide from Cloudflare token to ChatGPT MCP |
 | `desktop/src/lib/HeatmapBoard.svelte` | Market heatmap of all series with All/A/B/C lens filter and heat intensity by recent change |
+| `desktop/src/lib/DataPage.svelte` | In-app data center: run sidecar ingest tasks, import CSV files, and manage SKU watchlist |
 | `desktop/src/lib/chart.ts` | Pure chart option builder + event bucketing |
 | `desktop/src/lib/data.ts` | Bundle builder, series summary, sparkline, horizon event helper |
 | `desktop/src/lib/format.ts`, `cloud.ts` | Formatting, period math, cloud freshness state |
@@ -107,6 +108,7 @@ Frequencies are never mixed in one series, chart, or forecast input.
 
 ## Ingestion
 
+- Data page in the app can run PIHPS, Google Trends, Yahoo Finance, and IDNFinancials tasks, import CSV files, and manage SKU watchlist without opening a terminal.
 - `open-fmcg-ingest pihps`: daily food prices from PIHPS Bank Indonesia (`Semua Provinsi`, history from 2017-03-27 to today).
 - `open-fmcg-ingest trends`: monthly Google Trends Indonesia 0-100 relative search interest for 28 FMCG keywords across four categories. Search proxy only, not sales.
 - `open-fmcg-ingest financials`: quarterly revenue and net profit for ICBP, INDF, UNVR, MYOR, KLBF from IDNFinancials. Secondary source; upserts recent quarters and converts million IDR to billion IDR.
@@ -150,7 +152,7 @@ nix develop -c bash -c 'cd desktop && npx tauri build --debug --no-bundle'
 - `worker/scripts/e2e.mjs`: chunked sync/validation/isolation/supersede, OAuth PKCE/resource/scope/revocation/family reuse, MCP tools/protocol/origin/body limits, CORS, login lockout.
 - `sidecar/tests/`: 71 pytest tests covering model integrity/real ONNX, forecast validation ordering, dates/trading days/short series, seed rollback/force, snapshot compaction/preflight, ingestion (PIHPS, Google Trends, Yahoo, IDNFinancials, CSV, SKU), calendar, backup restore/rollback, DB retries, CLI, and design/branding/docs contract.
 - `desktop/src/lib/*.test.ts`: 46 vitest tests covering chart event bucketing, horizon events, period math, series summary, sparklines, cloud freshness states, analysis metrics (1Y change, volatility, margins, sorting), demand categories/themes/period growth, CSV escaping/export builders, export naming, settings rendering, skeleton loading states, and custom Select behavior.
-- `desktop/src-tauri/src/main.rs`, `cloudflare.rs`, and `maintenance.rs` tests: 32 Rust tests covering DuckDB queries, payload contract, cloud compaction, timeout + descendant kill, single-flight guard, export filename validation/collision, script/subdomain validation, D1 SQL splitting, BPS key config, update version comparison, cleanup safety, SKU watchlist validation/seeding, data migration version checks, and Linux X11 fallback selection.
+- `desktop/src-tauri/src/main.rs`, `cloudflare.rs`, and `maintenance.rs` tests: 33 Rust tests covering DuckDB queries, payload contract, cloud compaction, timeout + descendant kill, single-flight guard, export filename validation/collision, script/subdomain validation, D1 SQL splitting, BPS key config, update version comparison, cleanup safety, SKU watchlist validation/seeding, data migration version checks, and Linux X11 fallback selection.
 
 ## Not yet done / user-side
 

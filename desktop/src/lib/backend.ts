@@ -5,6 +5,8 @@ import type {
 	BootstrapResult,
 	CloudSetupResult,
 	CloudStatus,
+	CsvImportInput,
+	DataIngestResult,
 	Dashboard,
 	ForecastRun,
 	ModelDownloadStatus,
@@ -197,4 +199,12 @@ export async function resetSkuWatchlist(): Promise<SkuWatchlistResponse> {
 
 export async function ingestSkuWatchlist(): Promise<Record<string, unknown>> {
 	return invoke<Record<string, unknown>>("ingest_sku_watchlist");
+}
+
+export async function runDataIngest(task: "pihps" | "trends" | "yahoo" | "financials"): Promise<DataIngestResult> {
+	return invoke<DataIngestResult>("run_data_ingest", { task });
+}
+
+export async function importCsvData(request: CsvImportInput): Promise<DataIngestResult> {
+	return invoke<DataIngestResult>("import_csv_data", { request });
 }

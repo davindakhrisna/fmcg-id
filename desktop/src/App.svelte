@@ -56,7 +56,7 @@ import type {
 } from "./lib/types";
 
 const LENS_ORDER: Lens[] = ["A", "B", "C"];
-type AppView = "terminal" | "demand" | "analysis" | "guide" | "settings";
+type AppView = "terminal" | "demand" | "analysis" | "data" | "guide" | "settings";
 
 let locale = $state<Locale>(detectInitialLocale());
 let dashboard = $state<Dashboard | null>(null);
@@ -95,6 +95,9 @@ let SettingsPageComp = $state.raw<
 let GuidePageComp = $state.raw<
 	typeof import("./lib/GuidePage.svelte").default | null
 >(null);
+let DataPageComp = $state.raw<
+	typeof import("./lib/DataPage.svelte").default | null
+>(null);
 let PriceChartComp = $state.raw<
 	typeof import("./lib/PriceChart.svelte").default | null
 >(null);
@@ -102,11 +105,13 @@ let demandError = $state<string | null>(null);
 let analysisError = $state<string | null>(null);
 let settingsError = $state<string | null>(null);
 let guideError = $state<string | null>(null);
+let dataError = $state<string | null>(null);
 let priceChartError = $state<string | null>(null);
 let demandPromise: Promise<void> | null = null;
 let analysisPromise: Promise<void> | null = null;
 let settingsPromise: Promise<void> | null = null;
 let guidePromise: Promise<void> | null = null;
+let dataPromise: Promise<void> | null = null;
 let priceChartPromise: Promise<void> | null = null;
 
 function ensureDemand() {
@@ -148,6 +153,19 @@ function ensureSettings() {
 		});
 }
 
+function ensureData() {
+	if (DataPageComp || dataPromise) return;
+	dataError = null;
+	dataPromise = import("./lib/DataPage.svelte")
+		.then((module) => {
+			DataPageComp = module.default;
+		})
+		.catch((error) => {
+			dataPromise = null;
+			dataError = messageOf(error);
+		});
+}
+
 function ensureGuide() {
 	if (GuidePageComp || guidePromise) return;
 	guideError = null;
@@ -177,6 +195,7 @@ function ensurePriceChart() {
 function loadView(view: AppView) {
 	if (view === "demand") ensureDemand();
 	else if (view === "analysis") ensureAnalysis();
+	else if (view === "data") ensureData();
 	else if (view === "guide") ensureGuide();
 	else if (view === "settings") ensureSettings();
 }
@@ -618,6 +637,14 @@ async function handleDisconnectCloud() {
 			</button>
 			<button
 				type="button"
+				class={["view-tab", { active: activeView === "data" }]}
+				aria-current={activeView === "data" ? "page" : undefined}
+				onclick={() => setView("data")}
+			>
+				{tr("nav.data")}
+			</button>
+			<button
+				type="button"
 				class={["view-tab", { active: activeView === "guide" }]}
 				aria-current={activeView === "guide" ? "page" : undefined}
 				onclick={() => setView("guide")}
@@ -668,6 +695,7 @@ async function handleDisconnectCloud() {
 			{
 				analysis: activeView === "analysis",
 				demand: activeView === "demand",
+				data: activeView === "data",
 				guide: activeView === "guide",
 				settings: activeView === "settings",
 			},
@@ -727,6 +755,32 @@ async function handleDisconnectCloud() {
 					{tr("common.retry")}
 				</button>
 			</div>
+		{:else if activeView === "data"}
+			{#if DataPageComp}
+				<DataPageComp
+					{locale}
+					isTauri={isTauriRuntime}
+					onRefreshData={refreshDashboard}
+				/>
+			{:else if dataError}
+				<div class="center-state error-state">
+					<p class="state-title">{tr("error.viewTitle")}</p>
+					<p class="state-detail">{dataError}</p>
+					<button
+						type="button"
+						class="btn primary"
+						onclick={() => {
+							dataError = null;
+							dataPromise = null;
+							ensureData();
+						}}
+					>
+						{tr("common.retry")}
+					</button>
+				</div>
+			{:else}
+				<Skeleton variant="data" {locale} />
+			{/if}
 		{:else if activeView === "guide"}
 			{#if GuidePageComp}
 				<GuidePageComp
@@ -1234,6 +1288,7 @@ async function handleDisconnectCloud() {
 
 	.workspace.analysis,
 	.workspace.demand,
+	.workspace.data,
 	.workspace.guide,
 	.workspace.settings {
 		display: block;

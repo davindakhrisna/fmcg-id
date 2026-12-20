@@ -49,7 +49,7 @@ Account ID is available on the Workers & Pages page or in the Cloudflare dashboa
 
 ## Step 3: push snapshot data
 
-1. Ingest real data from `sidecar` first, for example `pihps`, `trends`, `yahoo`, and `financials`.
+1. Open the **Data** page in the app and run PIHPS, Google Trends, Yahoo Finance, or IDNFinancials, or import a CSV file.
 2. Click **Push snapshot** in Settings whenever local data changes.
 3. Check series, observation, and forecast counts in **Snapshot & sync**.
 
@@ -97,5 +97,5 @@ In **Settings > SKU Watchlist**, add public product page URLs that contain JSON-
 - **MCP URL starts with `http://127.0.0.1`**: Cloudflare provisioning has not succeeded or the dev runner exported the local Worker URL. Complete Settings setup and restart without local override.
 - **`Account Settings: Read` missing**: automatic Account ID detection fails. Add the permission or enter Account ID manually.
 - **401 from `/mcp`**: reconnect OAuth in ChatGPT and use the current Owner password.
-- **Cloud synced but ChatGPT sees nothing**: check `/api/status` via the remote Worker, push a snapshot, and call `get_sync_status` through the connector.
+- **Connected but ChatGPT sees nothing**: check `/api/status` via the remote Worker, push a snapshot, and call `get_sync_status` through the connector.
 - **Snapshot push fails right after deploy**: wait for `workers.dev` DNS, then click **Push snapshot** again.

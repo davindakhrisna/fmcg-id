@@ -111,6 +111,27 @@ export interface StorageCleanupResult {
 	cleaned_at: string;
 }
 
+export interface CsvImportInput {
+	series_id: string;
+	lens: string;
+	frequency: string;
+	title: string;
+	unit: string;
+	source: string;
+	category: string;
+	calendar: string;
+	content: string;
+}
+
+export interface DataIngestResult {
+	source?: string;
+	series?: number;
+	observations?: number;
+	failed?: number | string[];
+	errors?: Array<{ ticker?: string; error?: string }>;
+	[key: string]: unknown;
+}
+
 export interface SkuWatchlistItem {
 	series_id: string;
 	title: string;

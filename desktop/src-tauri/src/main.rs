@@ -1648,7 +1648,9 @@ fn main() {
             maintenance::add_sku_watchlist_item,
             maintenance::remove_sku_watchlist_item,
             maintenance::reset_sku_watchlist,
-            maintenance::ingest_sku_watchlist
+            maintenance::ingest_sku_watchlist,
+            maintenance::run_data_ingest,
+            maintenance::import_csv_data
         ])
         .run(tauri::generate_context!())
         .expect("error while running Open FMCG desktop");

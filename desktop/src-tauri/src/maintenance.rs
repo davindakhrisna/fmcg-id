@@ -1,3 +1,4 @@
+use chrono::Utc;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -584,6 +585,154 @@ pub(crate) fn clean_storage(targets: Vec<String>) -> Result<Value, String> {
     }))
 }
 
+const DATA_INGEST_TIMEOUT: Duration = Duration::from_secs(600);
+const CSV_IMPORT_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_CSV_BYTES: usize = 25 * 1024 * 1024;
+
+fn data_ingest_args(task: &str) -> Result<Vec<&'static str>, String> {
+    match task {
+        "pihps" => Ok(vec!["pihps"]),
+        "trends" => Ok(vec!["trends"]),
+        "yahoo" => Ok(vec!["yahoo", "--range", "10y"]),
+        "financials" => Ok(vec!["financials"]),
+        _ => Err(format!("unsupported data task: {task}")),
+    }
+}
+
+fn parse_ingest_output(
+    output: std::process::Output,
+    label: &str,
+) -> Result<Value, String> {
+    if let Ok(summary) = serde_json::from_slice::<Value>(&output.stdout) {
+        if output.status.success() || summary.get("failed").is_some() {
+            return Ok(summary);
+        }
+    }
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("{label} failed: {}", stderr.trim()));
+    }
+    serde_json::from_slice::<Value>(&output.stdout)
+        .map_err(|error| format!("invalid {label} output: {error}"))
+}
+
+#[tauri::command]
+pub(crate) async fn run_data_ingest(task: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let args = data_ingest_args(&task)?;
+        let mut command = sidecar_command("ingest");
+        for arg in args {
+            command.arg(arg);
+        }
+        command.arg("--db").arg(db_path());
+        let output = run_with_timeout(command, DATA_INGEST_TIMEOUT)?;
+        parse_ingest_output(output, &format!("ingest {task}"))
+    })
+    .await
+    .map_err(|error| format!("data ingest task failed: {error}"))?
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct CsvImportInput {
+    pub series_id: String,
+    pub lens: String,
+    pub frequency: String,
+    pub title: String,
+    pub unit: String,
+    pub source: String,
+    pub category: String,
+    pub calendar: String,
+    pub content: String,
+}
+
+fn validate_csv_import(input: &CsvImportInput) -> Result<(), String> {
+    let series_id = input.series_id.trim();
+    if series_id.is_empty()
+        || series_id.len() > 81
+        || !series_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '-'))
+    {
+        return Err("invalid CSV series_id".to_string());
+    }
+    if !["A", "B", "C"].contains(&input.lens.as_str()) {
+        return Err("lens must be A, B, or C".to_string());
+    }
+    if !series_id.starts_with(&format!("{}:", input.lens.to_ascii_lowercase())) {
+        return Err("series_id prefix does not match lens".to_string());
+    }
+    if !["daily", "monthly", "quarterly"].contains(&input.frequency.as_str()) {
+        return Err("frequency must be daily, monthly, or quarterly".to_string());
+    }
+    if !["calendar", "trading"].contains(&input.calendar.as_str()) {
+        return Err("calendar must be calendar or trading".to_string());
+    }
+    for (label, value, max) in [
+        ("title", input.title.as_str(), 200usize),
+        ("unit", input.unit.as_str(), 80),
+        ("source", input.source.as_str(), 200),
+        ("category", input.category.as_str(), 200),
+    ] {
+        if value.trim().is_empty() || value.len() > max || value.chars().any(char::is_control) {
+            return Err(format!("invalid CSV {label}"));
+        }
+    }
+    if input.content.trim().is_empty() {
+        return Err("CSV file is empty".to_string());
+    }
+    if input.content.len() > MAX_CSV_BYTES {
+        return Err("CSV file is larger than 25 MB".to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn import_csv_data(request: CsvImportInput) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        validate_csv_import(&request)?;
+        let dir = cache_dir();
+        fs::create_dir_all(&dir)
+            .map_err(|error| format!("failed to prepare import folder: {error}"))?;
+        let path = dir.join(format!(
+            "csv-import-{}-{}.csv",
+            std::process::id(),
+            Utc::now().timestamp_millis()
+        ));
+        fs::write(&path, request.content.as_bytes())
+            .map_err(|error| format!("failed to write temporary CSV: {error}"))?;
+        let mut command = sidecar_command("ingest");
+        command
+            .arg("csv")
+            .arg("--db")
+            .arg(db_path())
+            .arg("--file")
+            .arg(&path)
+            .arg("--series-id")
+            .arg(request.series_id.trim())
+            .arg("--lens")
+            .arg(&request.lens)
+            .arg("--frequency")
+            .arg(&request.frequency)
+            .arg("--title")
+            .arg(request.title.trim())
+            .arg("--unit")
+            .arg(request.unit.trim())
+            .arg("--source")
+            .arg(request.source.trim())
+            .arg("--category")
+            .arg(request.category.trim())
+            .arg("--calendar")
+            .arg(&request.calendar);
+        let output = run_with_timeout(command, CSV_IMPORT_TIMEOUT);
+        let _ = fs::remove_file(&path);
+        let output = output?;
+        parse_ingest_output(output, "CSV import")
+    })
+    .await
+    .map_err(|error| format!("CSV import task failed: {error}"))?
+}
+
+#[cfg(test)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -688,5 +837,28 @@ mod tests {
         assert!(!target.exists());
         assert!(keep.exists());
         let _ = fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn data_ingest_task_args_and_csv_validation_are_checked() {
+        assert_eq!(data_ingest_args("pihps").unwrap(), vec!["pihps"]);
+        assert_eq!(data_ingest_args("yahoo").unwrap(), vec!["yahoo", "--range", "10y"]);
+        assert!(data_ingest_args("unknown").is_err());
+        let mut input = CsvImportInput {
+            series_id: "a:test:series".to_string(),
+            lens: "A".to_string(),
+            frequency: "daily".to_string(),
+            title: "Test".to_string(),
+            unit: "IDR/kg".to_string(),
+            source: "Official CSV".to_string(),
+            category: "test".to_string(),
+            calendar: "calendar".to_string(),
+            content: "ts,value\n2026-01-01,10\n".to_string(),
+        };
+        assert!(validate_csv_import(&input).is_ok());
+        input.lens = "C".to_string();
+        assert!(validate_csv_import(&input).is_err());
+        input.lens = "A".to_string();
+        input.content = String::new();
+        assert!(validate_csv_import(&input).is_err());
     }
 }
