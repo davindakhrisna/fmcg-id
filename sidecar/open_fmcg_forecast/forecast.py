@@ -39,9 +39,7 @@ def future_periods(
         raise ValueError("count must be positive")
     if frequency == "daily":
         if not skip_weekends:
-            return [
-                last_ts + timedelta(days=step) for step in range(1, count + 1)
-            ]
+            return [last_ts + timedelta(days=step) for step in range(1, count + 1)]
         periods: list[date] = []
         cursor = last_ts
         while len(periods) < count:
@@ -85,8 +83,6 @@ def run_forecast(
     horizon_map = dict(FREQUENCY_HORIZONS)
     if horizons:
         horizon_map.update(horizons)
-
-    model = TimesFmOnnx(model_path, threads=threads)
 
     inputs: list[tuple[str, str, int, list[date], list[float]]] = []
     skipped: list[dict[str, object]] = []
@@ -142,6 +138,8 @@ def run_forecast(
                 last_ts, frequency, horizon, skip_weekends=skip_weekends
             )
             inputs.append((series_id, frequency, horizon, periods, values))
+
+    model = TimesFmOnnx(model_path, threads=threads)
 
     generated_at = (
         datetime.now(timezone.utc)

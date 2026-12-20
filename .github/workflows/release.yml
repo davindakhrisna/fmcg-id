@@ -144,8 +144,10 @@ jobs:
           Remove-Item $pfx -Force
       - name: Generate release Tauri config
         run: node scripts/make-release-config.mjs --version ${{ needs.meta.outputs.version }}
-      - name: Build desktop bundles
+      - name: Build desktop bundles (macOS)
+        if: runner.os == 'macOS'
         working-directory: desktop
+        shell: bash
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -153,6 +155,24 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [[ -z "$APPLE_CERTIFICATE" || -z "$APPLE_CERTIFICATE_PASSWORD" ]]; then
+            if [[ -n "$APPLE_CERTIFICATE$APPLE_CERTIFICATE_PASSWORD" ]]; then
+              echo "APPLE_CERTIFICATE dan APPLE_CERTIFICATE_PASSWORD harus diisi bersamaan." >&2
+              exit 1
+            fi
+            echo "Apple signing secrets kosong; build macOS unsigned."
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          else
+            if [[ -z "$APPLE_SIGNING_IDENTITY" ]]; then unset APPLE_SIGNING_IDENTITY; fi
+            if [[ -z "$APPLE_ID" ]]; then unset APPLE_ID; fi
+            if [[ -z "$APPLE_PASSWORD" ]]; then unset APPLE_PASSWORD; fi
+            if [[ -z "$APPLE_TEAM_ID" ]]; then unset APPLE_TEAM_ID; fi
+          fi
+          npx tauri build --target ${{ matrix.target }} --config src-tauri/.release-config.json --bundles ${{ matrix.bundles }}
+      - name: Build desktop bundles (Linux/Windows)
+        if: runner.os != 'macOS'
+        working-directory: desktop
         run: npx tauri build --target ${{ matrix.target }} --config src-tauri/.release-config.json --bundles ${{ matrix.bundles }}
       - name: Collect release artifacts
         shell: bash

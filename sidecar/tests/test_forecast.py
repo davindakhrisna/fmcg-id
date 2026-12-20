@@ -36,12 +36,15 @@ def test_future_periods_anchors_to_period_start() -> None:
         date(2026, 4, 1),
         date(2026, 7, 1),
     ]
-    assert future_periods(
-        date(2026, 12, 18), "daily", 2, skip_weekends=True
-    ) == [date(2026, 12, 21), date(2026, 12, 22)]
-    assert future_periods(
-        date(2026, 12, 16), "daily", 3, skip_weekends=True
-    ) == [date(2026, 12, 17), date(2026, 12, 18), date(2026, 12, 21)]
+    assert future_periods(date(2026, 12, 18), "daily", 2, skip_weekends=True) == [
+        date(2026, 12, 21),
+        date(2026, 12, 22),
+    ]
+    assert future_periods(date(2026, 12, 16), "daily", 3, skip_weekends=True) == [
+        date(2026, 12, 17),
+        date(2026, 12, 18),
+        date(2026, 12, 21),
+    ]
     with pytest.raises(ValueError):
         future_periods(date(2026, 1, 1), "weekly", 1)
 
@@ -196,7 +199,11 @@ def test_run_forecast_rejects_unknown_series(tmp_path: Path) -> None:
     db_path = tmp_path / "open-fmcg.duckdb"
     run_seed(db_path, as_of=date(2026, 12, 19))
     with pytest.raises(ValueError, match="Unknown series"):
-        run_forecast(db_path=db_path, series_ids=["does:not:exist"])
+        run_forecast(
+            db_path=db_path,
+            model_path=tmp_path / "missing-model.onnx",
+            series_ids=["does:not:exist"],
+        )
 
 
 def test_run_forecast_uses_trading_days_for_weekday_only_daily_series(

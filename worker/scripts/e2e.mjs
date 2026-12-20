@@ -251,7 +251,12 @@ async function main() {
 			"--var",
 			"ALLOWED_ORIGINS:http://localhost:1420",
 		],
-		{ cwd: root, env, stdio: ["ignore", "pipe", "pipe"] },
+		{
+			cwd: root,
+			env,
+			stdio: ["ignore", "pipe", "pipe"],
+			detached: process.platform !== "win32",
+		},
 	);
 	let logs = "";
 	server.stdout.on("data", (chunk) => {
@@ -260,6 +265,31 @@ async function main() {
 	server.stderr.on("data", (chunk) => {
 		logs += chunk.toString();
 	});
+
+	async function stopServer() {
+		if (server.exitCode !== null) return;
+		const exited = new Promise((resolve) => server.once("exit", resolve));
+		const killGroup = (signal) => {
+			if (!server.pid) return;
+			if (process.platform === "win32") {
+				server.kill(signal);
+				return;
+			}
+			try {
+				process.kill(-server.pid, signal);
+			} catch (error) {
+				if (error?.code !== "ESRCH") throw error;
+			}
+		};
+		killGroup("SIGTERM");
+		await Promise.race([
+			exited,
+			new Promise((resolve) => setTimeout(resolve, 3000)),
+		]);
+		killGroup("SIGKILL");
+		server.stdout.destroy();
+		server.stderr.destroy();
+	}
 
 	try {
 		await waitForServer();
@@ -1303,7 +1333,7 @@ async function main() {
 		console.error(logs.slice(-6000));
 		throw error;
 	} finally {
-		server.kill("SIGTERM");
+		await stopServer();
 	}
 }
 
