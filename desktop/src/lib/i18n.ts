@@ -62,7 +62,8 @@ const messages: Record<Locale, Record<string, string>> = {
 		"settings.bpsSave": "Simpan BPS key",
 		"settings.bpsSaving": "Menyimpan BPS key...",
 		"settings.bpsClear": "Hapus BPS key",
-		"settings.bpsSavedNote": "BPS API key tersimpan di config lokal perangkat ini.",
+		"settings.bpsSavedNote":
+			"BPS API key tersimpan di config lokal perangkat ini.",
 		"settings.bpsClearedNote": "BPS API key dihapus dari perangkat ini.",
 		"settings.bpsSaveFailed": "Gagal menyimpan BPS key: {message}",
 		"settings.bpsClearFailed": "Gagal menghapus BPS key: {message}",
@@ -90,8 +91,14 @@ const messages: Record<Locale, Record<string, string>> = {
 		"language.label": "Bahasa",
 		"language.toggle": "Ganti bahasa ke Inggris",
 		"loading.dashboard": "Memuat snapshot DuckDB lokal...",
-		"loading.seeding": "Menyiapkan data contoh lokal...",
+		"loading.seeding": "Menyiapkan database lokal...",
+		"loading.price": "Memuat data harga...",
+		"loading.chart": "Memuat grafik...",
+		"loading.demand": "Memuat analisis permintaan...",
+		"loading.analysis": "Memuat lintas seri...",
+		"loading.settings": "Memuat pengaturan...",
 		"error.loadTitle": "Data lokal belum bisa dibaca",
+		"error.viewTitle": "Tampilan gagal dimuat",
 		"error.loadHint":
 			"Data contoh lokal dibuat otomatis saat pertama dibuka. Jika masih gagal, coba lagi.",
 		"error.webHint":
@@ -289,8 +296,7 @@ const messages: Record<Locale, Record<string, string>> = {
 		"demand.pricePressureSubtitle":
 			"Perubahan harga komoditas pangan sesuai window frekuensi.",
 		"demand.fmcgTitle": "Pendapatan emiten FMCG",
-		"demand.fmcgSubtitle":
-			"Turunan seri pendapatan dan laba bersih lensa B.",
+		"demand.fmcgSubtitle": "Turunan seri pendapatan dan laba bersih lensa B.",
 		"demand.emptyTitle": "Belum ada data permintaan",
 		"demand.emptyHint":
 			"Jalankan ingest data nyata atau buka halaman Analisis untuk melihat seri yang tersedia.",
@@ -407,7 +413,8 @@ const messages: Record<Locale, Record<string, string>> = {
 		"settings.bpsSave": "Save BPS key",
 		"settings.bpsSaving": "Saving BPS key...",
 		"settings.bpsClear": "Clear BPS key",
-		"settings.bpsSavedNote": "BPS API key is saved in this device local config.",
+		"settings.bpsSavedNote":
+			"BPS API key is saved in this device local config.",
 		"settings.bpsClearedNote": "BPS API key removed from this device.",
 		"settings.bpsSaveFailed": "Failed to save BPS key: {message}",
 		"settings.bpsClearFailed": "Failed to clear BPS key: {message}",
@@ -435,8 +442,14 @@ const messages: Record<Locale, Record<string, string>> = {
 		"language.label": "Language",
 		"language.toggle": "Switch language to Indonesian",
 		"loading.dashboard": "Loading local DuckDB snapshot...",
-		"loading.seeding": "Preparing local sample data...",
+		"loading.seeding": "Preparing local database...",
+		"loading.price": "Loading price data...",
+		"loading.chart": "Loading chart...",
+		"loading.demand": "Loading demand analysis...",
+		"loading.analysis": "Loading cross-series...",
+		"loading.settings": "Loading settings...",
 		"error.loadTitle": "Local data could not be read",
+		"error.viewTitle": "View failed to load",
 		"error.loadHint":
 			"Sample data is created automatically on first launch. If this still fails, try again.",
 		"error.webHint":
@@ -635,8 +648,7 @@ const messages: Record<Locale, Record<string, string>> = {
 		"demand.pricePressureSubtitle":
 			"Food commodity price changes over each series window.",
 		"demand.fmcgTitle": "FMCG revenue growth",
-		"demand.fmcgSubtitle":
-			"Derived from lens B revenue and net profit series.",
+		"demand.fmcgSubtitle": "Derived from lens B revenue and net profit series.",
 		"demand.emptyTitle": "No demand data yet",
 		"demand.emptyHint":
 			"Ingest real data or open Analysis to inspect available series.",

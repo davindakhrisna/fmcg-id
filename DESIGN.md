@@ -104,6 +104,15 @@ Motion:
 - No entrance animation on cards, sheets, pages, or charts. Charts render their data immediately.
 - Respect `prefers-reduced-motion: reduce`.
 
+## Loading states
+
+- Initial bootstrap keeps the top bar visible and fills the workspace with a ruled price skeleton that matches the loaded rail, sheet, chart, and lower panels.
+- Demand, Cross-series, Settings, and the ECharts chart load as separate lazy chunks. Each wait uses its own ruled skeleton, never a blank screen.
+- Skeleton blocks use flat `--surface-2` fill, 1px `--line` rules, and a subtle opacity pulse. No gradients, shimmer sweeps, shadows, pills, or entrance animations.
+- Skeletons expose `role="status"` with a localized label and a visually hidden text equivalent.
+- Lazy chunk failures show a centered error state with a retry button instead of leaving a permanent skeleton.
+- Under `prefers-reduced-motion: reduce`, skeleton pulses stop and blocks remain at a static opacity.
+
 ## Shell and navigation
 
 ### Top bar

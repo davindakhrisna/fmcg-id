@@ -1,7 +1,5 @@
 <script lang="ts">
 import { onMount, tick } from "svelte";
-import AnalysisBoard from "./lib/AnalysisBoard.svelte";
-import DemandBoard from "./lib/DemandBoard.svelte";
 import {
 	bootstrapLocalData,
 	disconnectCloudWorker,
@@ -44,9 +42,8 @@ import {
 	sourceLabel,
 	t as translate,
 } from "./lib/i18n";
-import PriceChart from "./lib/PriceChart.svelte";
 import SeriesList from "./lib/SeriesList.svelte";
-import SettingsPage from "./lib/SettingsPage.svelte";
+import Skeleton from "./lib/Skeleton.svelte";
 import SyncCard from "./lib/SyncCard.svelte";
 import type {
 	AppInfo,
@@ -78,6 +75,85 @@ let seriesExportNote = $state<string | null>(null);
 let seriesExportError = $state<string | null>(null);
 let csvDelimiter = $state<CsvDelimiter>(loadCsvDelimiter());
 let modelProgress = $state<{ bytes: number; total: number } | null>(null);
+
+let DemandBoardComp = $state.raw<
+	typeof import("./lib/DemandBoard.svelte").default | null
+>(null);
+let AnalysisBoardComp = $state.raw<
+	typeof import("./lib/AnalysisBoard.svelte").default | null
+>(null);
+let SettingsPageComp = $state.raw<
+	typeof import("./lib/SettingsPage.svelte").default | null
+>(null);
+let PriceChartComp = $state.raw<
+	typeof import("./lib/PriceChart.svelte").default | null
+>(null);
+let demandError = $state<string | null>(null);
+let analysisError = $state<string | null>(null);
+let settingsError = $state<string | null>(null);
+let priceChartError = $state<string | null>(null);
+let demandPromise: Promise<void> | null = null;
+let analysisPromise: Promise<void> | null = null;
+let settingsPromise: Promise<void> | null = null;
+let priceChartPromise: Promise<void> | null = null;
+
+function ensureDemand() {
+	if (DemandBoardComp || demandPromise) return;
+	demandError = null;
+	demandPromise = import("./lib/DemandBoard.svelte")
+		.then((module) => {
+			DemandBoardComp = module.default;
+		})
+		.catch((error) => {
+			demandPromise = null;
+			demandError = messageOf(error);
+		});
+}
+
+function ensureAnalysis() {
+	if (AnalysisBoardComp || analysisPromise) return;
+	analysisError = null;
+	analysisPromise = import("./lib/AnalysisBoard.svelte")
+		.then((module) => {
+			AnalysisBoardComp = module.default;
+		})
+		.catch((error) => {
+			analysisPromise = null;
+			analysisError = messageOf(error);
+		});
+}
+
+function ensureSettings() {
+	if (SettingsPageComp || settingsPromise) return;
+	settingsError = null;
+	settingsPromise = import("./lib/SettingsPage.svelte")
+		.then((module) => {
+			SettingsPageComp = module.default;
+		})
+		.catch((error) => {
+			settingsPromise = null;
+			settingsError = messageOf(error);
+		});
+}
+
+function ensurePriceChart() {
+	if (PriceChartComp || priceChartPromise) return;
+	priceChartError = null;
+	priceChartPromise = import("./lib/PriceChart.svelte")
+		.then((module) => {
+			PriceChartComp = module.default;
+		})
+		.catch((error) => {
+			priceChartPromise = null;
+			priceChartError = messageOf(error);
+		});
+}
+
+function loadView(view: AppView) {
+	if (view === "demand") ensureDemand();
+	else if (view === "analysis") ensureAnalysis();
+	else if (view === "settings") ensureSettings();
+}
 
 function loadCsvDelimiter(): CsvDelimiter {
 	if (typeof window === "undefined") return ",";
@@ -114,6 +190,7 @@ function setView(view: AppView) {
 	actionError = null;
 	seriesExportNote = null;
 	seriesExportError = null;
+	loadView(view);
 }
 
 let bundles = $derived(
@@ -169,7 +246,9 @@ function messageOf(error: unknown): string {
 async function focusTerminalHeading() {
 	await tick();
 	requestAnimationFrame(() => {
-		const heading = document.querySelector<HTMLElement>(".chart-title-block h1");
+		const heading = document.querySelector<HTMLElement>(
+			".chart-title-block h1",
+		);
 		heading?.focus();
 	});
 }
@@ -289,6 +368,7 @@ async function bootstrap() {
 
 onMount(() => {
 	applyLocale(locale);
+	ensurePriceChart();
 	void bootstrap();
 	const timer = window.setInterval(() => {
 		void refreshCloud();
@@ -548,28 +628,45 @@ async function handleDisconnectCloud() {
 		]}
 	>
 		{#if activeView === "settings"}
-			<SettingsPage
-				{locale}
-				{appInfo}
-				{cloud}
-				{cloudState}
-				{busy}
-				{notice}
-				error={actionError}
-				isTauri={isTauriRuntime}
-				{modelProgress}
-				{cloudSetupResult}
-				onSetupCloud={handleSetupCloud}
-				onRedeploy={handleRedeployCloud}
-				onDisconnect={handleDisconnectCloud}
-				onPush={handlePush}
-				onDownloadModel={handleDownloadModel}
-			/>
+			{#if SettingsPageComp}
+				<SettingsPageComp
+					{locale}
+					{appInfo}
+					{cloud}
+					{cloudState}
+					{busy}
+					{notice}
+					error={actionError}
+					isTauri={isTauriRuntime}
+					{modelProgress}
+					{cloudSetupResult}
+					onSetupCloud={handleSetupCloud}
+					onRedeploy={handleRedeployCloud}
+					onDisconnect={handleDisconnectCloud}
+					onPush={handlePush}
+					onDownloadModel={handleDownloadModel}
+				/>
+			{:else if settingsError}
+				<div class="center-state error-state">
+					<p class="state-title">{tr("error.viewTitle")}</p>
+					<p class="state-detail">{settingsError}</p>
+					<button
+						type="button"
+						class="btn primary"
+						onclick={() => {
+							settingsError = null;
+							settingsPromise = null;
+							ensureSettings();
+						}}
+					>
+						{tr("common.retry")}
+					</button>
+				</div>
+			{:else}
+				<Skeleton variant="settings" {locale} />
+			{/if}
 		{:else if loading}
-			<div class="center-state">
-				<div class="loader"></div>
-				<p>{preparing ? tr("loading.seeding") : tr("loading.dashboard")}</p>
-			</div>
+			<Skeleton variant="price" {locale} />
 		{:else if loadError}
 			<div class="center-state error-state">
 				<p class="state-title">{tr("error.loadTitle")}</p>
@@ -583,24 +680,64 @@ async function handleDisconnectCloud() {
 			</div>
 		{:else if activeView === "demand" && dashboard}
 			<div class="analysis-stage">
-				<DemandBoard
-					{dashboard}
-					{bundles}
-					{locale}
-					onSelectSeries={openSeriesFromAnalysis}
-				/>
+				{#if DemandBoardComp}
+					<DemandBoardComp
+						{dashboard}
+						{bundles}
+						{locale}
+						onSelectSeries={openSeriesFromAnalysis}
+					/>
+				{:else if demandError}
+					<div class="center-state error-state">
+						<p class="state-title">{tr("error.viewTitle")}</p>
+						<p class="state-detail">{demandError}</p>
+						<button
+							type="button"
+							class="btn primary"
+							onclick={() => {
+								demandError = null;
+								demandPromise = null;
+								ensureDemand();
+							}}
+						>
+							{tr("common.retry")}
+						</button>
+					</div>
+				{:else}
+					<Skeleton variant="demand" {locale} />
+				{/if}
 			</div>
 		{:else if activeView === "analysis" && dashboard}
 			<div class="analysis-stage">
-				<AnalysisBoard
-					{dashboard}
-					{bundles}
-					{locale}
-					delimiter={csvDelimiter}
-					onDelimiterChange={setCsvDelimiter}
-					onSelectSeries={openSeriesFromAnalysis}
-					onSelectLens={selectLens}
-				/>
+				{#if AnalysisBoardComp}
+					<AnalysisBoardComp
+						{dashboard}
+						{bundles}
+						{locale}
+						delimiter={csvDelimiter}
+						onDelimiterChange={setCsvDelimiter}
+						onSelectSeries={openSeriesFromAnalysis}
+						onSelectLens={selectLens}
+					/>
+				{:else if analysisError}
+					<div class="center-state error-state">
+						<p class="state-title">{tr("error.viewTitle")}</p>
+						<p class="state-detail">{analysisError}</p>
+						<button
+							type="button"
+							class="btn primary"
+							onclick={() => {
+								analysisError = null;
+								analysisPromise = null;
+								ensureAnalysis();
+							}}
+						>
+							{tr("common.retry")}
+						</button>
+					</div>
+				{:else}
+					<Skeleton variant="analysis" {locale} />
+				{/if}
 			</div>
 		{:else if dashboard}
 			<aside class="rail" aria-label={tr("nav.seriesList")}>
@@ -727,12 +864,32 @@ async function handleDisconnectCloud() {
 							</div>
 						</header>
 
-						<PriceChart
-							bundle={selectedBundle}
-							events={dashboard.events}
-							accent={lensMeta.accent}
-							{locale}
-						/>
+						{#if PriceChartComp}
+							<PriceChartComp
+								bundle={selectedBundle}
+								events={dashboard.events}
+								accent={lensMeta.accent}
+								{locale}
+							/>
+						{:else if priceChartError}
+							<div class="center-state error-state chart-error">
+								<p class="state-title">{tr("error.viewTitle")}</p>
+								<p class="state-detail">{priceChartError}</p>
+								<button
+									type="button"
+									class="btn primary"
+									onclick={() => {
+										priceChartError = null;
+										priceChartPromise = null;
+										ensurePriceChart();
+									}}
+								>
+									{tr("common.retry")}
+								</button>
+							</div>
+						{:else}
+							<Skeleton variant="chart" {locale} />
+						{/if}
 						{#if selectedSummary?.last}
 							<p class="sr-only">
 								{tr("chart.srSummary", {
@@ -1243,6 +1400,11 @@ async function handleDisconnectCloud() {
 		margin: 0 auto;
 	}
 
+	.center-state.chart-error {
+		min-height: 260px;
+		padding: 24px;
+	}
+
 	.state-title {
 		font-family: var(--display);
 		font-size: 20px;
@@ -1260,21 +1422,6 @@ async function handleDisconnectCloud() {
 	.state-hint {
 		font-size: 12.5px;
 		color: var(--muted);
-	}
-
-	.loader {
-		width: 18px;
-		height: 18px;
-		border: 2px solid var(--line);
-		border-top-color: var(--amber);
-		border-radius: 50%;
-		animation: spin 800ms linear infinite;
-	}
-
-	@keyframes spin {
-		to {
-			transform: rotate(360deg);
-		}
 	}
 
 	@media (max-width: 1200px) {
