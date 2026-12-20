@@ -44,7 +44,7 @@ def test_timesfm_daily_30_day_backtest_accuracy() -> None:
         values = [value for _, value in rows]
         if len(values) < 128 + horizon:
             continue
-        context = values[-(128 + horizon):-horizon]
+        context = values[-(128 + horizon) : -horizon]
         actual = np.asarray(values[-horizon:], dtype=float)
         forecast = model.forecast(context, horizon)
         assert len(forecast) == horizon
@@ -54,10 +54,12 @@ def test_timesfm_daily_30_day_backtest_accuracy() -> None:
             assert all(math.isfinite(value) for value in ordered)
             assert point["q10"] <= point["q50"] <= point["q90"]
         median = np.asarray([point["q50"] for point in forecast], dtype=float)
-        smape = np.mean(
-            2.0 * np.abs(median - actual)
-            / (np.abs(median) + np.abs(actual) + 1e-9)
-        ) * 100.0
+        smape = (
+            np.mean(
+                2.0 * np.abs(median - actual) / (np.abs(median) + np.abs(actual) + 1e-9)
+            )
+            * 100.0
+        )
         errors.append(float(smape))
     assert len(errors) >= 15
     mean_smape = float(np.mean(errors))

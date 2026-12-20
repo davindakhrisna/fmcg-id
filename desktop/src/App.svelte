@@ -12,10 +12,11 @@ import {
 	provisionCloudWorker,
 	pullRemoteSkuWatchlist,
 	pushSnapshotToCloud,
-	runDataIngest,
 	redeployCloudWorker,
+	runDataIngest,
 	runForecastSidecar,
 	saveExportFile,
+	setBackendErrorLocale,
 } from "./lib/backend";
 import { cloudStateLabel, computeCloudState } from "./lib/cloud";
 import { buildBundles, type SeriesBundle, summarizeSeries } from "./lib/data";
@@ -26,7 +27,6 @@ import {
 	exportFilename,
 } from "./lib/export";
 import ForecastCard from "./lib/ForecastCard.svelte";
-import HeatmapBoard from "./lib/HeatmapBoard.svelte";
 import {
 	deltaDirection,
 	formatDate,
@@ -36,6 +36,7 @@ import {
 	frequencyLabel,
 	LENS_META,
 } from "./lib/format";
+import HeatmapBoard from "./lib/HeatmapBoard.svelte";
 import {
 	applyLocale,
 	categoryLabel,
@@ -45,8 +46,8 @@ import {
 	sourceLabel,
 	t as translate,
 } from "./lib/i18n";
-import SeriesList from "./lib/SeriesList.svelte";
 import Select from "./lib/Select.svelte";
+import SeriesList from "./lib/SeriesList.svelte";
 import Skeleton from "./lib/Skeleton.svelte";
 import SyncCard from "./lib/SyncCard.svelte";
 import type {
@@ -240,6 +241,7 @@ function tr(key: string, vars?: Record<string, string | number>): string {
 function toggleLocale() {
 	locale = locale === "id" ? "en" : "id";
 	applyLocale(locale);
+	setBackendErrorLocale(locale);
 }
 
 function setView(view: AppView) {
@@ -505,6 +507,7 @@ async function bootstrap() {
 
 onMount(() => {
 	applyLocale(locale);
+	setBackendErrorLocale(locale);
 	ensurePriceChart();
 	void bootstrap();
 	const timer = window.setInterval(() => {

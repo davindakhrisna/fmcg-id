@@ -3,15 +3,28 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sys
 from pathlib import Path
 
 import duckdb
 
 from .config import default_db_path
 from .db import open_database
+from .errors import (
+    LocalizedError,
+    LocalizedFileNotFoundError,
+    LocalizedRuntimeError,
+    LocalizedValueError,
+    report_error,
+)
 
-CLI_ERRORS = (OSError, TypeError, ValueError, RuntimeError, duckdb.Error)
+CLI_ERRORS = (
+    OSError,
+    TypeError,
+    ValueError,
+    RuntimeError,
+    LocalizedError,
+    duckdb.Error,
+)
 
 
 def _sql_path(path: Path) -> str:
@@ -25,10 +38,18 @@ def _remove_database_files(path: Path) -> None:
 
 def export_database(db_path: Path, out_dir: Path) -> dict[str, object]:
     if not db_path.is_file():
-        raise FileNotFoundError(f"DuckDB database not found at {db_path}")
+        raise LocalizedFileNotFoundError(
+            "backup.databaseMissing",
+            f"DuckDB database not found at {db_path}",
+            path=str(db_path),
+        )
     out_dir.mkdir(parents=True, exist_ok=True)
     if any(out_dir.iterdir()):
-        raise RuntimeError(f"Direktori backup tidak kosong: {out_dir}")
+        raise LocalizedRuntimeError(
+            "backup.outputNotEmpty",
+            f"Backup directory is not empty: {out_dir}",
+            path=str(out_dir),
+        )
     with open_database(db_path) as conn:
         conn.execute(f"EXPORT DATABASE '{_sql_path(out_dir)}' (FORMAT PARQUET)")
     files = sorted(path.name for path in out_dir.iterdir())
@@ -39,12 +60,22 @@ def import_database(
     db_path: Path, in_dir: Path, *, force: bool = False
 ) -> dict[str, object]:
     if not in_dir.is_dir() or not (in_dir / "load.sql").is_file():
-        raise FileNotFoundError(f"Direktori backup tidak valid: {in_dir}")
+        raise LocalizedFileNotFoundError(
+            "backup.invalidDirectory",
+            f"Invalid backup directory: {in_dir}",
+            path=str(in_dir),
+        )
     if db_path.exists() and not db_path.is_file():
-        raise ValueError(f"Target database bukan file: {db_path}")
+        raise LocalizedValueError(
+            "backup.targetNotFile",
+            f"Target database is not a file: {db_path}",
+            path=str(db_path),
+        )
     if db_path.exists() and db_path.stat().st_size > 0 and not force:
-        raise RuntimeError(
-            f"Database tujuan sudah ada: {db_path}. Gunakan --force untuk menimpa."
+        raise LocalizedRuntimeError(
+            "backup.destinationExists",
+            f"Destination database already exists: {db_path}. Use --force to overwrite.",
+            path=str(db_path),
         )
     db_path.parent.mkdir(parents=True, exist_ok=True)
     staging = db_path.with_name(f".{db_path.name}.restore-{os.getpid()}")
@@ -105,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             summary = import_database(args.db, args.in_dir, force=args.force)
     except CLI_ERRORS as error:
-        print(f"backup failed: {error}", file=sys.stderr)
+        report_error("backup", error)
         return 1
     print(json.dumps(summary, indent=2))
     return 0

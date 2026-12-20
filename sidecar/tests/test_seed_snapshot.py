@@ -59,9 +59,7 @@ def test_seed_covers_three_lenses_and_separates_frequencies(tmp_path: Path) -> N
     assert cloud["forecasts"] == []
     assert "events" not in cloud
 
-    daily_ids = {
-        row["id"] for row in cloud["series"] if row["frequency"] == "daily"
-    }
+    daily_ids = {row["id"] for row in cloud["series"] if row["frequency"] == "daily"}
     cloud_counts: dict[str, int] = {}
     for row in cloud["observations"]:
         cloud_counts[row["series_id"]] = cloud_counts.get(row["series_id"], 0) + 1
@@ -94,7 +92,7 @@ def test_seed_covers_three_lenses_and_separates_frequencies(tmp_path: Path) -> N
 def test_seed_refuses_overwrite_without_force(tmp_path: Path) -> None:
     db_path = tmp_path / "open-fmcg.duckdb"
     run_seed(db_path, as_of=date(2026, 12, 19))
-    with pytest.raises(RuntimeError, match="sudah berisi data"):
+    with pytest.raises(RuntimeError, match="already contains data"):
         run_seed(db_path, as_of=date(2026, 12, 20))
     summary = run_seed(db_path, as_of=date(2026, 12, 20), force=True)
     assert summary["series"] == 32
@@ -148,7 +146,7 @@ def test_seed_rejects_dates_before_history_window(tmp_path: Path) -> None:
 
 
 def test_seed_rejects_future_dates(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="masa depan"):
+    with pytest.raises(ValueError, match="future"):
         run_seed(tmp_path / "open-fmcg.duckdb", as_of=date(2099, 1, 1))
 
 
@@ -161,7 +159,7 @@ def test_snapshot_rejects_non_finite_values(tmp_path: Path) -> None:
         "WHERE series_id = 'a:pangan:beras-medium' AND ts = DATE '2026-12-19'"
     )
     conn.close()
-    with pytest.raises(ValueError, match="non-finite"):
+    with pytest.raises(ValueError, match="Non-finite"):
         build_cloud_snapshot(db_path)
 
 
@@ -176,9 +174,11 @@ def test_cloud_snapshot_preflight_rejects_bad_metadata_and_limits(
     db_path = tmp_path / "open-fmcg.duckdb"
     run_seed(db_path, as_of=date(2026, 12, 19))
     conn = duckdb.connect(str(db_path))
-    conn.execute("UPDATE series SET unit = ? WHERE id = 'a:pangan:beras-medium'", ["x" * 81])
+    conn.execute(
+        "UPDATE series SET unit = ? WHERE id = 'a:pangan:beras-medium'", ["x" * 81]
+    )
     conn.close()
-    with pytest.raises(ValueError, match="terlalu panjang"):
+    with pytest.raises(ValueError, match="too long"):
         build_cloud_snapshot(db_path)
 
     db_path2 = tmp_path / "future.duckdb"
@@ -188,7 +188,7 @@ def test_cloud_snapshot_preflight_rejects_bad_metadata_and_limits(
         "INSERT INTO observations VALUES ('a:pangan:beras-medium', DATE '2099-01-01', 1.0)"
     )
     conn.close()
-    with pytest.raises(ValueError, match="masa depan"):
+    with pytest.raises(ValueError, match="future"):
         build_cloud_snapshot(db_path2)
 
     with pytest.raises(ValueError, match="daily_limit"):

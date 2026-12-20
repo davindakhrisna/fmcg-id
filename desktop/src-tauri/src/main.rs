@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cloudflare;
+mod errors;
 mod maintenance;
+mod secrets;
 
 use std::fs;
 use std::io::{BufWriter, Read, Write};
@@ -54,7 +56,7 @@ impl BusyGuard {
     fn acquire(flag: &'static AtomicBool, label: &str) -> Result<BusyGuard, String> {
         flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .map(|_| BusyGuard(flag))
-            .map_err(|_| format!("{label} masih berjalan"))
+            .map_err(|_| errors::error_with("busy", json!({ "task": label })))
     }
 }
 
@@ -142,9 +144,9 @@ fn repo_root() -> PathBuf {
 struct RuntimeConfig {
     #[serde(default)]
     sync_url: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     sync_token: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     owner_password: Option<String>,
     #[serde(default)]
     account_id: Option<String>,
@@ -156,7 +158,7 @@ struct RuntimeConfig {
     subdomain: Option<String>,
     #[serde(default)]
     desktop_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     bps_api_key: Option<String>,
     #[serde(default)]
     last_app_version: Option<String>,
@@ -179,38 +181,90 @@ fn config_path() -> PathBuf {
 }
 
 fn load_config() -> RuntimeConfig {
-    let mut config = fs::read_to_string(config_path())
-        .ok()
-        .and_then(|text| serde_json::from_str::<RuntimeConfig>(&text).ok())
+    let path = config_path();
+    let raw_text = fs::read_to_string(&path).ok();
+    let mut raw = raw_text
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let mut config = raw
+        .as_ref()
+        .and_then(|value| serde_json::from_value::<RuntimeConfig>(value.clone()).ok())
         .unwrap_or_default();
+    let mut dirty = false;
     if let Some(token) = config.cloudflare_api_token.take() {
         if let Ok(mut guard) = SESSION_API_TOKEN.lock() {
             if guard.is_none() {
                 *guard = Some(token);
             }
         }
-        let _ = save_config(&config);
+        if let Some(Value::Object(map)) = raw.as_mut() {
+            if map.remove("cloudflare_api_token").is_some() {
+                dirty = true;
+            }
+        }
     }
+    let legacy_sync = config.sync_token.take().filter(|value| !value.is_empty());
+    let legacy_owner = config
+        .owner_password
+        .take()
+        .filter(|value| !value.is_empty());
+    let legacy_bps = config.bps_api_key.take().filter(|value| !value.is_empty());
+    for (name, value) in [
+        (secrets::SYNC_TOKEN, legacy_sync.as_deref()),
+        (secrets::OWNER_PASSWORD, legacy_owner.as_deref()),
+        (secrets::BPS_API_KEY, legacy_bps.as_deref()),
+    ] {
+        let Some(value) = value else { continue };
+        if secrets::set_secret(name, value).is_ok() {
+            if let Some(Value::Object(map)) = raw.as_mut() {
+                if map.remove(name).is_some() {
+                    dirty = true;
+                }
+            }
+        }
+    }
+    if dirty {
+        if let Some(value) = raw.as_ref() {
+            if let Ok(text) = serde_json::to_string_pretty(value) {
+                let _ = write_config_text(&path, &text);
+            }
+        }
+    }
+    config.sync_token = secrets::get_secret(secrets::SYNC_TOKEN).or(legacy_sync);
+    config.owner_password = secrets::get_secret(secrets::OWNER_PASSWORD).or(legacy_owner);
+    config.bps_api_key = secrets::get_secret(secrets::BPS_API_KEY).or(legacy_bps);
     config
 }
 
-fn save_config(config: &RuntimeConfig) -> Result<(), String> {
-    let path = config_path();
+fn write_config_text(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("gagal membuat direktori konfigurasi: {error}"))?;
+        fs::create_dir_all(parent).map_err(|error| {
+            errors::error_with("config.dirFailed", json!({ "error": error.to_string() }))
+        })?;
     }
-    let text = serde_json::to_string_pretty(config)
-        .map_err(|error| format!("gagal serialisasi konfigurasi: {error}"))?;
     let temp = path.with_extension("json.tmp");
-    fs::write(&temp, text).map_err(|error| format!("gagal menulis konfigurasi: {error}"))?;
+    fs::write(&temp, text).map_err(|error| {
+        errors::error_with("config.writeFailed", json!({ "error": error.to_string() }))
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let permissions = fs::Permissions::from_mode(0o600);
         let _ = fs::set_permissions(&temp, permissions);
     }
-    fs::rename(&temp, &path).map_err(|error| format!("gagal menyimpan konfigurasi: {error}"))
+    fs::rename(&temp, path).map_err(|error| {
+        errors::error_with("config.saveFailed", json!({ "error": error.to_string() }))
+    })
+}
+
+fn save_config(config: &RuntimeConfig) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(config).map_err(|error| {
+        errors::error_with(
+            "config.serializeFailed",
+            json!({ "error": error.to_string() }),
+        )
+    })?;
+    write_config_text(&config_path(), &text)
 }
 
 fn needs_data_migration(
@@ -338,7 +392,7 @@ fn sync_token() -> Result<String, String> {
     load_config()
         .sync_token
         .filter(|token| !token.is_empty())
-        .ok_or_else(|| "Worker cloud belum dikonfigurasi (SYNC_TOKEN belum ada)".to_string())
+        .ok_or_else(|| errors::error("cloud.notConfigured"))
 }
 
 fn model_path() -> PathBuf {
@@ -380,19 +434,22 @@ fn bundled_sidecar() -> Option<PathBuf> {
 }
 
 fn sidecar_command(subcommand: &str) -> Command {
-    if let Some(binary) = bundled_sidecar() {
+    let mut command = if let Some(binary) = bundled_sidecar() {
         let mut command = Command::new(binary);
         command.arg(subcommand);
-        return command;
-    }
-    let root = repo_root();
-    let mut command = Command::new(uv_binary());
-    command
-        .arg("run")
-        .arg("--project")
-        .arg(root.join("sidecar"))
-        .arg(format!("open-fmcg-{subcommand}"))
-        .current_dir(&root);
+        command
+    } else {
+        let root = repo_root();
+        let mut command = Command::new(uv_binary());
+        command
+            .arg("run")
+            .arg("--project")
+            .arg(root.join("sidecar"))
+            .arg(format!("open-fmcg-{subcommand}"))
+            .current_dir(&root);
+        command
+    };
+    command.env("OPEN_FMCG_ERROR_PROTOCOL", "1");
     command
 }
 
@@ -406,7 +463,12 @@ fn query_bundle(conn: &Connection) -> Result<DataBundle, String> {
             "SELECT id, lens, frequency, title, unit, source, category, updated_at, calendar \
              FROM series ORDER BY lens, category, id",
         )
-        .map_err(|error| format!("query series failed: {error}"))?;
+        .map_err(|error| {
+            errors::error_with(
+                "db.queryFailed",
+                json!({ "target": "series", "error": error.to_string() }),
+            )
+        })?;
     let series = series_stmt
         .query_map([], |row| {
             Ok(SeriesRow {
@@ -421,16 +483,31 @@ fn query_bundle(conn: &Connection) -> Result<DataBundle, String> {
                 calendar: row.get(8)?,
             })
         })
-        .map_err(|error| format!("read series failed: {error}"))?
+        .map_err(|error| {
+            errors::error_with(
+                "db.queryFailed",
+                json!({ "target": "series", "error": error.to_string() }),
+            )
+        })?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("decode series failed: {error}"))?;
+        .map_err(|error| {
+            errors::error_with(
+                "db.queryFailed",
+                json!({ "target": "series", "error": error.to_string() }),
+            )
+        })?;
 
     let mut obs_stmt = conn
         .prepare(
             "SELECT series_id, CAST(ts AS VARCHAR), value \
              FROM observations ORDER BY series_id, ts",
         )
-        .map_err(|error| format!("query observations failed: {error}"))?;
+        .map_err(|error| {
+            errors::error_with(
+                "db.queryFailed",
+                json!({ "target": "observations", "error": error.to_string() }),
+            )
+        })?;
     let observations = obs_stmt
         .query_map([], |row| {
             Ok(ObservationRow {
@@ -439,9 +516,19 @@ fn query_bundle(conn: &Connection) -> Result<DataBundle, String> {
                 value: row.get(2)?,
             })
         })
-        .map_err(|error| format!("read observations failed: {error}"))?
+        .map_err(|error| {
+            errors::error_with(
+                "db.queryFailed",
+                json!({ "target": "observations", "error": error.to_string() }),
+            )
+        })?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("decode observations failed: {error}"))?;
+        .map_err(|error| {
+            errors::error_with(
+                "db.queryFailed",
+                json!({ "target": "observations", "error": error.to_string() }),
+            )
+        })?;
 
     let mut forecast_stmt = conn
         .prepare(
@@ -449,7 +536,12 @@ fn query_bundle(conn: &Connection) -> Result<DataBundle, String> {
                     q10, q20, q30, q40, q50, q60, q70, q80, q90, model, generated_at \
              FROM forecasts ORDER BY series_id, ts",
         )
-        .map_err(|error| format!("query forecasts failed: {error}"))?;
+        .map_err(|error| {
+            errors::error_with(
+                "db.queryFailed",
+                json!({ "target": "forecasts", "error": error.to_string() }),
+            )
+        })?;
     let forecasts = forecast_stmt
         .query_map([], |row| {
             Ok(ForecastRow {
@@ -469,9 +561,19 @@ fn query_bundle(conn: &Connection) -> Result<DataBundle, String> {
                 generated_at: row.get(13)?,
             })
         })
-        .map_err(|error| format!("read forecasts failed: {error}"))?
+        .map_err(|error| {
+            errors::error_with(
+                "db.queryFailed",
+                json!({ "target": "forecasts", "error": error.to_string() }),
+            )
+        })?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("decode forecasts failed: {error}"))?;
+        .map_err(|error| {
+            errors::error_with(
+                "db.queryFailed",
+                json!({ "target": "forecasts", "error": error.to_string() }),
+            )
+        })?;
 
     Ok(DataBundle {
         series,
@@ -483,7 +585,12 @@ fn query_bundle(conn: &Connection) -> Result<DataBundle, String> {
 fn query_events(conn: &Connection) -> Result<Vec<EventRow>, String> {
     let mut stmt = conn
         .prepare("SELECT CAST(ts AS VARCHAR), kind, label FROM calendar_events ORDER BY ts, kind")
-        .map_err(|error| format!("query calendar_events failed: {error}"))?;
+        .map_err(|error| {
+            errors::error_with(
+                "db.queryFailed",
+                json!({ "target": "calendar", "error": error.to_string() }),
+            )
+        })?;
     let events = stmt
         .query_map([], |row| {
             Ok(EventRow {
@@ -492,25 +599,37 @@ fn query_events(conn: &Connection) -> Result<Vec<EventRow>, String> {
                 label: row.get(2)?,
             })
         })
-        .map_err(|error| format!("read calendar_events failed: {error}"))?
+        .map_err(|error| {
+            errors::error_with(
+                "db.queryFailed",
+                json!({ "target": "calendar", "error": error.to_string() }),
+            )
+        })?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("decode calendar_events failed: {error}"))?;
+        .map_err(|error| {
+            errors::error_with(
+                "db.queryFailed",
+                json!({ "target": "calendar", "error": error.to_string() }),
+            )
+        })?;
     Ok(events)
 }
 
 fn open_db() -> Result<Connection, String> {
     let path = db_path();
     if !path.is_file() {
-        return Err(format!(
-            "DuckDB belum ada di {}. Jalankan `uv run --project sidecar open-fmcg-seed` dulu.",
-            path.display()
+        return Err(errors::error_with(
+            "db.missing",
+            json!({ "path": path.display().to_string() }),
         ));
     }
     let config = duckdb::Config::default()
         .access_mode(duckdb::AccessMode::ReadOnly)
-        .map_err(|error| format!("gagal menyiapkan mode baca DuckDB: {error}"))?;
+        .map_err(|error| {
+            errors::error_with("db.readModeFailed", json!({ "error": error.to_string() }))
+        })?;
     Connection::open_with_flags(&path, config)
-        .map_err(|error| format!("gagal membuka DuckDB: {error}"))
+        .map_err(|error| errors::error_with("db.openFailed", json!({ "error": error.to_string() })))
 }
 
 fn compact_bundle_for_cloud(bundle: DataBundle) -> DataBundle {
@@ -593,14 +712,23 @@ fn post_json(
         .set("Content-Type", "application/json")
         .send_json(payload)
     {
-        Ok(response) => response
-            .into_json::<Value>()
-            .map_err(|error| format!("respons sync tidak valid: {error}")),
+        Ok(response) => response.into_json::<Value>().map_err(|error| {
+            errors::error_with(
+                "sync.invalidResponse",
+                json!({ "error": error.to_string() }),
+            )
+        }),
         Err(ureq::Error::Status(code, response)) => {
             let body = response.into_string().unwrap_or_default();
-            Err(format!("sync ditolak (HTTP {code}): {body}"))
+            Err(errors::error_with(
+                "sync.rejected",
+                json!({ "status": code, "detail": body }),
+            ))
         }
-        Err(error) => Err(format!("gagal menghubungi Worker di {url}: {error}")),
+        Err(error) => Err(errors::error_with(
+            "sync.unreachable",
+            json!({ "url": url, "error": error.to_string() }),
+        )),
     }
 }
 
@@ -648,8 +776,7 @@ fn model_is_valid(path: &Path) -> bool {
             }
         }
     }
-    let valid = file_sha256_hex(path)
-        .is_some_and(|digest| digest == EXPECTED_MODEL_SHA256);
+    let valid = file_sha256_hex(path).is_some_and(|digest| digest == EXPECTED_MODEL_SHA256);
     if let Ok(mut cache) = MODEL_CHECK_CACHE.lock() {
         *cache = Some(ModelCheckCache {
             path: path.to_path_buf(),
@@ -811,9 +938,9 @@ fn run_with_timeout(mut command: Command, timeout: Duration) -> Result<Output, S
     hide_console(&mut command);
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("gagal menjalankan sidecar: {error}"))?;
+    let mut child = command.spawn().map_err(|error| {
+        errors::error_with("sidecar.spawnFailed", json!({ "error": error.to_string() }))
+    })?;
     let child_pid = child.id();
     register_child(child_pid);
     let stdout_handle = child.stdout.take().map(|mut pipe| {
@@ -846,7 +973,10 @@ fn run_with_timeout(mut command: Command, timeout: Duration) -> Result<Output, S
             Err(error) => {
                 terminate_child(&mut child);
                 let _ = child.wait();
-                break WaitOutcome::Failed(format!("gagal memantau proses sidecar: {error}"));
+                break WaitOutcome::Failed(errors::error_with(
+                    "sidecar.monitorFailed",
+                    json!({ "error": error.to_string() }),
+                ));
             }
         }
     };
@@ -865,9 +995,9 @@ fn run_with_timeout(mut command: Command, timeout: Duration) -> Result<Output, S
             stdout,
             stderr,
         }),
-        WaitOutcome::TimedOut => Err(format!(
-            "sidecar melewati batas waktu {} detik dan dihentikan",
-            timeout.as_secs()
+        WaitOutcome::TimedOut => Err(errors::error_with(
+            "sidecar.timeout",
+            json!({ "seconds": timeout.as_secs() }),
         )),
         WaitOutcome::Failed(message) => Err(message),
     }
@@ -965,10 +1095,10 @@ fn get_app_info(app: tauri::AppHandle) -> Value {
 fn open_url(url: String) -> Result<(), String> {
     let trimmed = url.trim();
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return Err("URL harus diawali http:// atau https://".to_string());
+        return Err(errors::error("url.invalidScheme"));
     }
     if url.chars().any(char::is_control) {
-        return Err("URL mengandung karakter kontrol".to_string());
+        return Err(errors::error("url.controlChars"));
     }
     #[cfg(target_os = "windows")]
     let mut command = {
@@ -989,16 +1119,15 @@ fn open_url(url: String) -> Result<(), String> {
         command
     };
     hide_console(&mut command);
-    command
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("gagal membuka browser: {error}"))
+    command.spawn().map(|_| ()).map_err(|error| {
+        errors::error_with("browser.openFailed", json!({ "error": error.to_string() }))
+    })
 }
 
 #[tauri::command]
 async fn bootstrap_data(app: tauri::AppHandle) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = BusyGuard::acquire(&SETUP_RUNNING, "Setup data")?;
+        let _guard = BusyGuard::acquire(&SETUP_RUNNING, "data_setup")?;
         let path = db_path();
         let mut backup_path = None;
         let mut created = true;
@@ -1007,19 +1136,12 @@ async fn bootstrap_data(app: tauri::AppHandle) -> Result<Value, String> {
                 created = false;
             }
             DatabaseHealth::Unavailable(message) => {
-                return Err(format!(
-                    "database di {} sedang dipakai atau tidak bisa dibaca: {message}",
-                    path.display()
-                ));
+                return Err(errors::error_with("db.unavailable", json!({ "path": path.display().to_string(), "message": message })));
             }
             DatabaseHealth::Corrupt(message) => {
                 let backup = path.with_extension(format!("corrupt-{}.duckdb", Utc::now().timestamp()));
                 fs::rename(&path, &backup).map_err(|error| {
-                    format!(
-                        "database rusak di {} ({message}) dan gagal dipindahkan ke {}: {error}",
-                        path.display(),
-                        backup.display()
-                    )
+                    errors::error_with("db.corruptBackupFailed", json!({ "path": path.display().to_string(), "message": message, "backup": backup.display().to_string(), "error": error.to_string() }))
                 })?;
                 backup_path = Some(backup.display().to_string());
             }
@@ -1031,7 +1153,7 @@ async fn bootstrap_data(app: tauri::AppHandle) -> Result<Value, String> {
             command.arg("--db").arg(&path).arg("--purge-sample");
             if created {
                 fs::write(&seed_path, SEED_DASHBOARD)
-                    .map_err(|error| format!("gagal menulis seed data: {error}"))?;
+                    .map_err(|error| errors::error_with("seed.writeFailed", json!({ "error": error.to_string() })))?;
                 command.arg("--seed-json").arg(&seed_path);
             }
             run_with_timeout(command, SETUP_TIMEOUT)
@@ -1040,7 +1162,7 @@ async fn bootstrap_data(app: tauri::AppHandle) -> Result<Value, String> {
         let output = output_result?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("init data gagal: {}", stderr.trim()));
+            return Err(errors::sidecar_failure("init", &stderr));
         }
         let version = app.package_info().version.to_string();
         let mut config = load_config();
@@ -1057,7 +1179,7 @@ async fn bootstrap_data(app: tauri::AppHandle) -> Result<Value, String> {
         }))
     })
     .await
-    .map_err(|error| format!("task bootstrap gagal: {error}"))?
+    .map_err(|error| errors::error_with("task.bootstrap", json!({ "error": error.to_string() })))?
 }
 
 #[derive(Serialize)]
@@ -1112,7 +1234,7 @@ fn get_model_download_status() -> ModelDownloadStatus {
 #[tauri::command]
 async fn fetch_model() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = BusyGuard::acquire(&SETUP_RUNNING, "Unduh model")?;
+        let _guard = BusyGuard::acquire(&SETUP_RUNNING, "model_download")?;
         MODEL_DOWNLOADING.store(true, Ordering::SeqCst);
         let outcome = (|| -> Result<Value, String> {
             let target = model_path();
@@ -1123,26 +1245,22 @@ async fn fetch_model() -> Result<Value, String> {
                 let backup =
                     target.with_extension(format!("corrupt-{}.onnx", Utc::now().timestamp()));
                 fs::rename(&target, &backup).map_err(|error| {
-                    format!(
-                        "model rusak di {} dan gagal dipindahkan ke {}: {error}",
-                        target.display(),
-                        backup.display()
-                    )
+                    errors::error_with("model.backupFailed", json!({ "path": target.display().to_string(), "backup": backup.display().to_string(), "error": error.to_string() }))
                 })?;
             }
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)
-                    .map_err(|error| format!("gagal membuat direktori model: {error}"))?;
+                    .map_err(|error| errors::error_with("model.dirFailed", json!({ "error": error.to_string() })))?;
             }
             let mut command = sidecar_command("fetch-model");
             command.arg("--out").arg(&target);
             let output = run_with_timeout(command, MODEL_DOWNLOAD_TIMEOUT)?;
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(format!("unduh model gagal: {}", stderr.trim()));
+                return Err(errors::sidecar_failure("fetch-model", &stderr));
             }
             if !model_present() {
-                return Err("model hasil unduhan gagal verifikasi ukuran atau SHA-256".to_string());
+                return Err(errors::error("model.verifyFailed"));
             }
             Ok(json!({ "downloaded": true, "model_path": target.display().to_string() }))
         })();
@@ -1150,7 +1268,7 @@ async fn fetch_model() -> Result<Value, String> {
         outcome
     })
     .await
-    .map_err(|error| format!("task unduh model gagal: {error}"))?
+    .map_err(|error| errors::error_with("task.fetchModel", json!({ "error": error.to_string() })))?
 }
 
 fn provision_cloud(
@@ -1163,9 +1281,12 @@ fn provision_cloud(
     let env_sync_token = std::env::var("OPEN_FMCG_SYNC_TOKEN")
         .ok()
         .filter(|value| !value.is_empty());
-    let sync_token = match env_sync_token
-        .or_else(|| existing.sync_token.clone().filter(|value| !value.is_empty()))
-    {
+    let sync_token = match env_sync_token.or_else(|| {
+        existing
+            .sync_token
+            .clone()
+            .filter(|value| !value.is_empty())
+    }) {
         Some(value) => value,
         None => cloudflare::random_hex(24)?,
     };
@@ -1203,6 +1324,8 @@ fn provision_cloud(
     if let Ok(mut guard) = SESSION_API_TOKEN.lock() {
         *guard = Some(api_token.trim().to_string());
     }
+    secrets::set_secret(secrets::SYNC_TOKEN, &sync_token)?;
+    secrets::set_secret(secrets::OWNER_PASSWORD, &owner_password)?;
     let config = RuntimeConfig {
         sync_url: Some(result.sync_url.clone()),
         sync_token: Some(sync_token),
@@ -1237,29 +1360,25 @@ async fn save_bps_api_key(api_key: String) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let trimmed = api_key.trim();
         if trimmed.is_empty() {
-            return Err("BPS API key tidak boleh kosong".to_string());
+            return Err(errors::error("bps.keyEmpty"));
         }
         if trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
-            return Err("format BPS API key tidak valid".to_string());
+            return Err(errors::error("bps.keyInvalid"));
         }
-        let mut config = load_config();
-        config.bps_api_key = Some(trimmed.to_string());
-        save_config(&config)?;
+        secrets::set_secret(secrets::BPS_API_KEY, trimmed)?;
         Ok(json!({ "saved": true }))
     })
     .await
-    .map_err(|error| format!("task simpan BPS key gagal: {error}"))?
+    .map_err(|error| errors::error_with("task.saveBpsKey", json!({ "error": error.to_string() })))?
 }
 
 #[tauri::command]
 async fn clear_bps_api_key() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut config = load_config();
-        config.bps_api_key = None;
-        save_config(&config)
-    })
-    .await
-    .map_err(|error| format!("task hapus BPS key gagal: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || secrets::delete_secret(secrets::BPS_API_KEY))
+        .await
+        .map_err(|error| {
+            errors::error_with("task.clearBpsKey", json!({ "error": error.to_string() }))
+        })?
 }
 
 #[tauri::command]
@@ -1269,7 +1388,7 @@ async fn cloud_setup(
     subdomain: Option<String>,
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = BusyGuard::acquire(&SETUP_RUNNING, "Setup cloud")?;
+        let _guard = BusyGuard::acquire(&SETUP_RUNNING, "cloud_setup")?;
         provision_cloud(
             api_token.trim(),
             account_id.as_deref(),
@@ -1278,13 +1397,13 @@ async fn cloud_setup(
         )
     })
     .await
-    .map_err(|error| format!("task setup cloud gagal: {error}"))?
+    .map_err(|error| errors::error_with("task.cloudSetup", json!({ "error": error.to_string() })))?
 }
 
 #[tauri::command]
 async fn cloud_redeploy() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = BusyGuard::acquire(&SETUP_RUNNING, "Setup cloud")?;
+        let _guard = BusyGuard::acquire(&SETUP_RUNNING, "cloud_setup")?;
         let _ = load_config();
         let token = std::env::var("OPEN_FMCG_CLOUDFLARE_API_TOKEN")
             .ok()
@@ -1296,24 +1415,26 @@ async fn cloud_redeploy() -> Result<Value, String> {
                     .and_then(|guard| guard.clone())
                     .filter(|value| !value.trim().is_empty())
             })
-            .ok_or_else(|| {
-                "Cloudflare API token tidak disimpan di disk. Jalankan Setup ulang untuk memasukkan token lagi.".to_string()
-            })?;
+            .ok_or_else(|| errors::error("cloud.apiTokenRequired"))?;
         provision_cloud(&token, None, None, true)
     })
     .await
-    .map_err(|error| format!("task redeploy cloud gagal: {error}"))?
+    .map_err(|error| {
+        errors::error_with("task.cloudRedeploy", json!({ "error": error.to_string() }))
+    })?
 }
 
 #[tauri::command]
 async fn cloud_disconnect() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = BusyGuard::acquire(&SETUP_RUNNING, "Setup cloud")?;
+        let _guard = BusyGuard::acquire(&SETUP_RUNNING, "cloud_setup")?;
         if let Ok(mut guard) = SESSION_API_TOKEN.lock() {
             *guard = None;
         }
         maintenance::clear_sku_sync_baseline();
         let existing = load_config();
+        secrets::delete_secret(secrets::SYNC_TOKEN)?;
+        secrets::delete_secret(secrets::OWNER_PASSWORD)?;
         let config = RuntimeConfig {
             desktop_id: Some(desktop_id()),
             bps_api_key: existing.bps_api_key,
@@ -1323,7 +1444,12 @@ async fn cloud_disconnect() -> Result<(), String> {
         save_config(&config)
     })
     .await
-    .map_err(|error| format!("task disconnect cloud gagal: {error}"))?
+    .map_err(|error| {
+        errors::error_with(
+            "task.cloudDisconnect",
+            json!({ "error": error.to_string() }),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -1332,21 +1458,32 @@ async fn get_cloud_status() -> Result<Value, String> {
         let url = format!("{}/api/status", sync_url());
         let agent = ureq::builder().timeout(STATUS_TIMEOUT).build();
         match agent.get(&url).call() {
-            Ok(response) => response
-                .into_json::<Value>()
-                .map_err(|error| format!("respons status tidak valid: {error}")),
-            Err(ureq::Error::Status(code, _)) => Err(format!("status ditolak (HTTP {code})")),
-            Err(error) => Err(format!("gagal menghubungi Worker di {url}: {error}")),
+            Ok(response) => response.into_json::<Value>().map_err(|error| {
+                errors::error_with(
+                    "sync.invalidResponse",
+                    json!({ "error": error.to_string() }),
+                )
+            }),
+            Err(ureq::Error::Status(code, _)) => Err(errors::error_with(
+                "sync.statusRejected",
+                json!({ "status": code }),
+            )),
+            Err(error) => Err(errors::error_with(
+                "sync.unreachable",
+                json!({ "url": url, "error": error.to_string() }),
+            )),
         }
     })
     .await
-    .map_err(|error| format!("task status gagal: {error}"))?
+    .map_err(|error| {
+        errors::error_with("task.cloudStatus", json!({ "error": error.to_string() }))
+    })?
 }
 
 #[tauri::command]
 async fn run_forecast(series_ids: Option<Vec<String>>) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = BusyGuard::acquire(&FORECAST_RUNNING, "Forecast")?;
+        let _guard = BusyGuard::acquire(&FORECAST_RUNNING, "forecast")?;
         let mut command = sidecar_command("forecast");
         command
             .arg("--db")
@@ -1361,20 +1498,24 @@ async fn run_forecast(series_ids: Option<Vec<String>>) -> Result<Value, String> 
         let output = run_with_timeout(command, FORECAST_TIMEOUT)?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("forecast gagal: {}", stderr.trim()));
+            return Err(errors::sidecar_failure("forecast", &stderr));
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
-        serde_json::from_str::<Value>(stdout.trim())
-            .map_err(|error| format!("output sidecar bukan JSON valid: {error}"))
+        serde_json::from_str::<Value>(stdout.trim()).map_err(|error| {
+            errors::error_with(
+                "forecast.invalidOutput",
+                json!({ "error": error.to_string() }),
+            )
+        })
     })
     .await
-    .map_err(|error| format!("task forecast gagal: {error}"))?
+    .map_err(|error| errors::error_with("task.forecast", json!({ "error": error.to_string() })))?
 }
 
 #[tauri::command]
 async fn push_snapshot() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = BusyGuard::acquire(&PUSH_RUNNING, "Push snapshot")?;
+        let _guard = BusyGuard::acquire(&PUSH_RUNNING, "push_snapshot")?;
         let token = sync_token()?;
         let base_url = sync_url();
         let bundle = compact_bundle_for_cloud({
@@ -1383,12 +1524,8 @@ async fn push_snapshot() -> Result<Value, String> {
         });
         let agent = ureq::builder().timeout(PUSH_TIMEOUT).build();
         let sku_watchlist = maintenance::sku_watchlist_snapshot_items();
-        let start_payload = build_start_payload(
-            &bundle,
-            &desktop_id(),
-            &utc_now_iso(),
-            &sku_watchlist,
-        );
+        let start_payload =
+            build_start_payload(&bundle, &desktop_id(), &utc_now_iso(), &sku_watchlist);
         let started = post_json(
             &agent,
             &format!("{base_url}/api/sync/start"),
@@ -1398,7 +1535,7 @@ async fn push_snapshot() -> Result<Value, String> {
         let upload_id = started
             .get("upload_id")
             .and_then(Value::as_str)
-            .ok_or_else(|| "respons sync/start tidak berisi upload_id".to_string())?
+            .ok_or_else(|| errors::error("sync.missingUploadId"))?
             .to_string();
 
         let upload_result = (|| -> Result<Value, String> {
@@ -1444,13 +1581,13 @@ async fn push_snapshot() -> Result<Value, String> {
         upload_result
     })
     .await
-    .map_err(|error| format!("task push gagal: {error}"))?
+    .map_err(|error| errors::error_with("task.push", json!({ "error": error.to_string() })))?
 }
 
 fn sanitize_export_filename(filename: &str) -> Result<String, String> {
     let trimmed = filename.trim();
     if trimmed.is_empty() || trimmed.len() > 160 {
-        return Err("nama file ekspor tidak valid".to_string());
+        return Err(errors::error("export.filenameInvalid"));
     }
     if trimmed.starts_with('.')
         || trimmed.contains('/')
@@ -1458,19 +1595,17 @@ fn sanitize_export_filename(filename: &str) -> Result<String, String> {
         || trimmed.contains("..")
         || trimmed.chars().any(|character| character.is_control())
     {
-        return Err("nama file ekspor mengandung karakter terlarang".to_string());
+        return Err(errors::error("export.filenameForbidden"));
     }
     let allowed = trimmed
         .chars()
         .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.'));
     if !allowed {
-        return Err(
-            "nama file ekspor hanya boleh huruf, angka, titik, minus, dan garis bawah".to_string(),
-        );
+        return Err(errors::error("export.filenameChars"));
     }
     let lower = trimmed.to_ascii_lowercase();
     if !(lower.ends_with(".csv") || lower.ends_with(".json")) {
-        return Err("ekspor hanya mendukung file .csv atau .json".to_string());
+        return Err(errors::error("export.filenameExtension"));
     }
     Ok(trimmed.to_string())
 }
@@ -1502,7 +1637,9 @@ fn export_directory(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path()
         .download_dir()
         .or_else(|_| app.path().home_dir())
-        .map_err(|error| format!("gagal menentukan folder ekspor: {error}"))
+        .map_err(|error| {
+            errors::error_with("export.dirFailed", json!({ "error": error.to_string() }))
+        })
 }
 
 fn csv_escape(value: &str, delimiter: char) -> String {
@@ -1539,7 +1676,9 @@ fn write_csv_row(
     writer
         .write_all(line.as_bytes())
         .and_then(|_| writer.write_all(b"\r\n"))
-        .map_err(|error| format!("gagal menulis ekspor: {error}"))
+        .map_err(|error| {
+            errors::error_with("export.writeFailed", json!({ "error": error.to_string() }))
+        })
 }
 
 fn write_dashboard_csv(
@@ -1548,9 +1687,9 @@ fn write_dashboard_csv(
     delimiter: char,
     writer: &mut impl Write,
 ) -> Result<u64, String> {
-    writer
-        .write_all("\u{FEFF}".as_bytes())
-        .map_err(|error| format!("gagal menulis ekspor: {error}"))?;
+    writer.write_all("\u{FEFF}".as_bytes()).map_err(|error| {
+        errors::error_with("export.writeFailed", json!({ "error": error.to_string() }))
+    })?;
     let header: Vec<&str> = match kind {
         "observations" => vec![
             "series_id",
@@ -1585,11 +1724,19 @@ fn write_dashboard_csv(
             "model",
             "generated_at",
         ],
-        _ => return Err(format!("jenis ekspor tidak dikenal: {kind}")),
+        _ => {
+            return Err(errors::error_with(
+                "export.unknownKind",
+                json!({ "kind": kind }),
+            ))
+        }
     };
     write_csv_row(
         writer,
-        &header.iter().map(|item| item.to_string()).collect::<Vec<_>>(),
+        &header
+            .iter()
+            .map(|item| item.to_string())
+            .collect::<Vec<_>>(),
         delimiter,
     )?;
     let mut rows = 0u64;
@@ -1602,18 +1749,33 @@ fn write_dashboard_csv(
                      JOIN series s ON s.id = o.series_id \
                      ORDER BY s.lens, s.category, s.id, o.ts",
                 )
-                .map_err(|error| format!("gagal membaca observasi: {error}"))?;
-            let mut result = stmt
-                .query([])
-                .map_err(|error| format!("gagal membaca observasi: {error}"))?;
-            while let Some(row) = result
-                .next()
-                .map_err(|error| format!("gagal membaca observasi: {error}"))?
-            {
+                .map_err(|error| {
+                    errors::error_with(
+                        "export.readFailed",
+                        json!({ "target": "observations", "error": error.to_string() }),
+                    )
+                })?;
+            let mut result = stmt.query([]).map_err(|error| {
+                errors::error_with(
+                    "export.readFailed",
+                    json!({ "target": "observations", "error": error.to_string() }),
+                )
+            })?;
+            while let Some(row) = result.next().map_err(|error| {
+                errors::error_with(
+                    "export.readFailed",
+                    json!({ "target": "observations", "error": error.to_string() }),
+                )
+            })? {
                 let text = |index: usize| -> Result<String, String> {
                     row.get::<_, Option<String>>(index)
                         .map(|value| value.unwrap_or_default())
-                        .map_err(|error| format!("gagal membaca kolom: {error}"))
+                        .map_err(|error| {
+                            errors::error_with(
+                                "export.readFailed",
+                                json!({ "target": "column", "error": error.to_string() }),
+                            )
+                        })
                 };
                 let fields = vec![
                     csv_escape(&text(0)?, delimiter),
@@ -1639,18 +1801,33 @@ fn write_dashboard_csv(
                      FROM forecasts f JOIN series s ON s.id = f.series_id \
                      ORDER BY s.lens, s.category, s.id, f.ts",
                 )
-                .map_err(|error| format!("gagal membaca forecast: {error}"))?;
-            let mut result = stmt
-                .query([])
-                .map_err(|error| format!("gagal membaca forecast: {error}"))?;
-            while let Some(row) = result
-                .next()
-                .map_err(|error| format!("gagal membaca forecast: {error}"))?
-            {
+                .map_err(|error| {
+                    errors::error_with(
+                        "export.readFailed",
+                        json!({ "target": "forecasts", "error": error.to_string() }),
+                    )
+                })?;
+            let mut result = stmt.query([]).map_err(|error| {
+                errors::error_with(
+                    "export.readFailed",
+                    json!({ "target": "forecasts", "error": error.to_string() }),
+                )
+            })?;
+            while let Some(row) = result.next().map_err(|error| {
+                errors::error_with(
+                    "export.readFailed",
+                    json!({ "target": "forecasts", "error": error.to_string() }),
+                )
+            })? {
                 let text = |index: usize| -> Result<String, String> {
                     row.get::<_, Option<String>>(index)
                         .map(|value| value.unwrap_or_default())
-                        .map_err(|error| format!("gagal membaca kolom: {error}"))
+                        .map_err(|error| {
+                            errors::error_with(
+                                "export.readFailed",
+                                json!({ "target": "column", "error": error.to_string() }),
+                            )
+                        })
                 };
                 let mut fields = vec![
                     csv_escape(&text(0)?, delimiter),
@@ -1661,7 +1838,9 @@ fn write_dashboard_csv(
                     csv_escape(&text(5)?, delimiter),
                     csv_escape(&text(6)?, delimiter),
                     csv_escape(&text(7)?, delimiter),
-                    row.get::<_, i32>(8).map(|value| value.to_string()).unwrap_or_default(),
+                    row.get::<_, i32>(8)
+                        .map(|value| value.to_string())
+                        .unwrap_or_default(),
                 ];
                 for index in 9..18 {
                     fields.push(csv_number(row.get::<_, f64>(index).unwrap_or(f64::NAN)));
@@ -1692,24 +1871,31 @@ async fn export_dashboard_csv(
         let safe_name = sanitize_export_filename(&filename)?;
         let directory = export_directory(&app)?;
         fs::create_dir_all(&directory).map_err(|error| {
-            format!(
-                "gagal menyiapkan folder ekspor {}: {error}",
-                directory.display()
+            errors::error_with(
+                "export.folderFailed",
+                json!({ "path": directory.display().to_string(), "error": error.to_string() }),
             )
         })?;
         let path = unique_export_path(&directory, &safe_name);
         let conn = open_db()?;
-        let file = fs::File::create(&path)
-            .map_err(|error| format!("gagal membuat file ekspor {}: {error}", path.display()))?;
+        let file = fs::File::create(&path).map_err(|error| {
+            errors::error_with(
+                "export.createFailed",
+                json!({ "path": path.display().to_string(), "error": error.to_string() }),
+            )
+        })?;
         let mut writer = BufWriter::new(file);
         let rows = write_dashboard_csv(&conn, &kind, delimiter, &mut writer)?;
-        writer
-            .flush()
-            .map_err(|error| format!("gagal menulis file ekspor {}: {error}", path.display()))?;
+        writer.flush().map_err(|error| {
+            errors::error_with(
+                "export.writeFileFailed",
+                json!({ "path": path.display().to_string(), "error": error.to_string() }),
+            )
+        })?;
         Ok(json!({ "path": path.display().to_string(), "rows": rows }))
     })
     .await
-    .map_err(|error| format!("task ekspor gagal: {error}"))?
+    .map_err(|error| errors::error_with("task.export", json!({ "error": error.to_string() })))?
 }
 
 #[tauri::command]
@@ -1717,14 +1903,18 @@ fn save_export(app: tauri::AppHandle, filename: String, content: String) -> Resu
     let safe_name = sanitize_export_filename(&filename)?;
     let directory = export_directory(&app)?;
     fs::create_dir_all(&directory).map_err(|error| {
-        format!(
-            "gagal menyiapkan folder ekspor {}: {error}",
-            directory.display()
+        errors::error_with(
+            "export.folderFailed",
+            json!({ "path": directory.display().to_string(), "error": error.to_string() }),
         )
     })?;
     let path = unique_export_path(&directory, &safe_name);
-    fs::write(&path, content.as_bytes())
-        .map_err(|error| format!("gagal menulis file ekspor {}: {error}", path.display()))?;
+    fs::write(&path, content.as_bytes()).map_err(|error| {
+        errors::error_with(
+            "export.writeFileFailed",
+            json!({ "path": path.display().to_string(), "error": error.to_string() }),
+        )
+    })?;
     Ok(path.display().to_string())
 }
 
@@ -1733,7 +1923,10 @@ fn main() {
     let app = tauri::Builder::default()
         .setup(|app| {
             let app_data = app.path().app_data_dir().map_err(|error| {
-                std::io::Error::other(format!("gagal menentukan direktori data aplikasi: {error}"))
+                std::io::Error::other(errors::error_with(
+                    "app.dataDirFailed",
+                    json!({ "error": error.to_string() }),
+                ))
             })?;
             fs::create_dir_all(&app_data)?;
             if std::env::var_os("OPEN_FMCG_ROOT").is_none() {
@@ -1875,10 +2068,7 @@ mod tests {
 
     #[test]
     fn database_health_check_rejects_missing_corrupt_and_incomplete_files() {
-        let base = std::env::temp_dir().join(format!(
-            "open-fmcg-db-health-{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("open-fmcg-db-health-{}", std::process::id()));
         let missing = base.join("missing.duckdb");
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).expect("create temp dir");
@@ -1934,7 +2124,9 @@ mod tests {
         drop(conn);
         assert_eq!(database_health(&complete), DatabaseHealth::Healthy);
         assert!(matches!(
-            classify_database_error("IO Error: Could not set lock on file: Conflicting lock is held"),
+            classify_database_error(
+                "IO Error: Could not set lock on file: Conflicting lock is held"
+            ),
             DatabaseHealth::Unavailable(_)
         ));
         assert!(matches!(
@@ -1946,10 +2138,8 @@ mod tests {
 
     #[test]
     fn model_validation_rejects_missing_and_wrong_size_files() {
-        let base = std::env::temp_dir().join(format!(
-            "open-fmcg-model-check-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("open-fmcg-model-check-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).expect("create temp dir");
         assert!(!model_is_valid(&base.join("missing.onnx")));
@@ -1978,7 +2168,10 @@ mod tests {
     fn sync_url_metadata_handles_workers_dev_and_local_dev() {
         assert_eq!(
             worker_metadata_from_sync_url("https://open-fmcg.arpeggio-gns.workers.dev"),
-            (Some("open-fmcg".to_string()), Some("arpeggio-gns".to_string()))
+            (
+                Some("open-fmcg".to_string()),
+                Some("arpeggio-gns".to_string())
+            )
         );
         assert_eq!(
             worker_metadata_from_sync_url("http://127.0.0.1:8787"),
@@ -1990,7 +2183,9 @@ mod tests {
         );
         assert!(is_local_sync_url("http://127.0.0.1:8787"));
         assert!(is_local_sync_url("http://localhost:8787"));
-        assert!(!is_local_sync_url("https://open-fmcg.arpeggio-gns.workers.dev"));
+        assert!(!is_local_sync_url(
+            "https://open-fmcg.arpeggio-gns.workers.dev"
+        ));
     }
 
     #[test]
@@ -2009,8 +2204,12 @@ mod tests {
             assert!(!source.contains("(sample)"));
             assert!(!source.contains("(seed demo)"));
         }
-        assert!(series.iter().any(|item| item["id"] == "a:makro:inflasi-ihk"));
-        let observations = payload["observations"].as_array().expect("seed observations");
+        assert!(series
+            .iter()
+            .any(|item| item["id"] == "a:makro:inflasi-ihk"));
+        let observations = payload["observations"]
+            .as_array()
+            .expect("seed observations");
         let forecasts = payload["forecasts"].as_array().expect("seed forecasts");
         assert!(observations.len() > 40_000);
         assert!(forecasts.len() > 500);
@@ -2162,35 +2361,87 @@ mod tests {
     }
 
     #[test]
-    fn runtime_config_never_serializes_api_token() {
+    fn runtime_config_never_serializes_secret_fields() {
         let config = RuntimeConfig {
             cloudflare_api_token: Some("cf-secret-token".to_string()),
+            sync_token: Some("sync-secret".to_string()),
+            owner_password: Some("owner-secret".to_string()),
+            bps_api_key: Some("bps-test-key".to_string()),
             desktop_id: Some("desktop-test".to_string()),
             ..RuntimeConfig::default()
         };
         let text = serde_json::to_string(&config).expect("serialize config");
-        assert!(!text.contains("cloudflare_api_token"));
-        assert!(!text.contains("cf-secret-token"));
+        for forbidden in [
+            "cloudflare_api_token",
+            "cf-secret-token",
+            "sync_token",
+            "sync-secret",
+            "owner_password",
+            "owner-secret",
+            "bps_api_key",
+            "bps-test-key",
+        ] {
+            assert!(!text.contains(forbidden), "unexpected {forbidden}");
+        }
         assert!(text.contains("desktop-test"));
     }
 
     #[test]
-    fn runtime_config_serializes_bps_api_key() {
-        let config = RuntimeConfig {
-            bps_api_key: Some("bps-test-key".to_string()),
-            ..RuntimeConfig::default()
-        };
-        let text = serde_json::to_string(&config).expect("serialize config");
-        assert!(text.contains("bps_api_key"));
-        assert!(text.contains("bps-test-key"));
+    fn legacy_config_secrets_migrate_to_secret_store() {
+        secrets::force_file_backend_for_tests();
+        let dir =
+            std::env::temp_dir().join(format!("open-fmcg-config-migration-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let config_path = dir.join("config.json");
+        let legacy = json!({
+            "sync_url": "https://example.test",
+            "sync_token": "legacy-sync-token",
+            "owner_password": "legacy-owner-password",
+            "bps_api_key": "legacy-bps-key",
+            "desktop_id": "desktop-test",
+            "last_app_version": "0.1.1"
+        });
+        fs::write(
+            &config_path,
+            serde_json::to_string_pretty(&legacy).expect("serialize legacy"),
+        )
+        .expect("write legacy config");
+        std::env::set_var("OPEN_FMCG_CONFIG_PATH", &config_path);
+        let loaded = load_config();
+        std::env::remove_var("OPEN_FMCG_CONFIG_PATH");
+
+        assert_eq!(loaded.sync_token.as_deref(), Some("legacy-sync-token"));
+        assert_eq!(
+            loaded.owner_password.as_deref(),
+            Some("legacy-owner-password")
+        );
+        assert_eq!(loaded.bps_api_key.as_deref(), Some("legacy-bps-key"));
+        assert_eq!(loaded.desktop_id.as_deref(), Some("desktop-test"));
+
+        let rewritten = fs::read_to_string(&config_path).expect("read rewritten config");
+        for forbidden in [
+            "legacy-sync-token",
+            "legacy-owner-password",
+            "legacy-bps-key",
+            "sync_token",
+            "owner_password",
+            "bps_api_key",
+        ] {
+            assert!(!rewritten.contains(forbidden), "unexpected {forbidden}");
+        }
+        assert!(rewritten.contains("https://example.test"));
+        let secrets = fs::read_to_string(dir.join("secrets.json")).expect("secrets file");
+        assert!(secrets.contains("legacy-sync-token"));
+        assert!(secrets.contains("legacy-owner-password"));
+        assert!(secrets.contains("legacy-bps-key"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn incomplete_download_bytes_sums_partial_files() {
-        let dir = std::env::temp_dir().join(format!(
-            "open-fmcg-model-progress-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("open-fmcg-model-progress-{}", std::process::id()));
         let nested = dir.join("nested");
         fs::create_dir_all(&nested).expect("create temp dir");
         fs::write(dir.join("a.incomplete"), b"12345").expect("write partial");
@@ -2212,11 +2463,13 @@ mod tests {
         assert!(text.contains("series_id,lens,category,frequency,title,unit,source,ts,value\r\n"));
         assert!(text.contains("a:pangan:beras,A,harga pangan,daily,Beras medium,IDR/kg,PIHPS BI (sample),2026-12-18,15900\r\n"));
         let mut forecasts = Vec::new();
-        let rows = write_dashboard_csv(&conn, "forecasts", ';', &mut forecasts)
-            .expect("stream forecasts");
+        let rows =
+            write_dashboard_csv(&conn, "forecasts", ';', &mut forecasts).expect("stream forecasts");
         assert_eq!(rows, 1);
         let text = String::from_utf8(forecasts).expect("utf8 csv");
-        assert!(text.contains("series_id;lens;category;frequency;title;unit;source;ts;horizon;q10;"));
+        assert!(
+            text.contains("series_id;lens;category;frequency;title;unit;source;ts;horizon;q10;")
+        );
         assert!(text.contains("2026-12-20;1;15800;"));
         assert_eq!(csv_escape("=SUM(A1)", ','), "'=SUM(A1)");
         assert_eq!(csv_escape("a,b", ','), "\"a,b\"");
@@ -2263,13 +2516,13 @@ mod tests {
     #[test]
     fn busy_guard_rejects_concurrent_runs_and_releases_on_drop() {
         static FLAG: AtomicBool = AtomicBool::new(false);
-        let guard = BusyGuard::acquire(&FLAG, "Job").expect("first acquire");
-        let error = BusyGuard::acquire(&FLAG, "Job")
+        let guard = BusyGuard::acquire(&FLAG, "job").expect("first acquire");
+        let error = BusyGuard::acquire(&FLAG, "job")
             .err()
             .expect("second must fail");
-        assert!(error.contains("masih berjalan"));
+        assert!(error.contains("\"code\":\"busy\""));
         drop(guard);
-        let again = BusyGuard::acquire(&FLAG, "Job").expect("reacquire after drop");
+        let again = BusyGuard::acquire(&FLAG, "job").expect("reacquire after drop");
         drop(again);
     }
 
@@ -2285,7 +2538,7 @@ mod tests {
         slow.arg("-c").arg("sleep 5");
         let error = run_with_timeout(slow, Duration::from_millis(120))
             .expect_err("slow command must time out");
-        assert!(error.contains("batas waktu"));
+        assert!(error.contains("\"code\":\"sidecar.timeout\""));
     }
 
     #[cfg(unix)]
@@ -2301,7 +2554,7 @@ mod tests {
         slow.arg("-c").arg(script);
         let error = run_with_timeout(slow, Duration::from_millis(300))
             .expect_err("slow command with descendant must time out");
-        assert!(error.contains("batas waktu"));
+        assert!(error.contains("\"code\":\"sidecar.timeout\""));
         let pid: i32 = std::fs::read_to_string(&pid_file)
             .expect("pid file from shell")
             .trim()
@@ -2338,16 +2591,8 @@ mod tests {
             Some(":0"),
             None
         ));
-        assert!(!should_use_linux_x11_backend(
-            Some("wayland-1"),
-            None,
-            None
-        ));
-        assert!(!should_use_linux_x11_backend(
-            None,
-            Some(":0"),
-            None
-        ));
+        assert!(!should_use_linux_x11_backend(Some("wayland-1"), None, None));
+        assert!(!should_use_linux_x11_backend(None, Some(":0"), None));
         assert!(should_use_linux_x11_backend(
             Some("wayland-1"),
             Some(":0"),

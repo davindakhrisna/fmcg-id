@@ -129,7 +129,7 @@ Ingest formats and source caveats are documented in [DATA.md](DATA.md).
 | `OPEN_FMCG_ONNX_MODEL` | `.cache/models/...onnx` | TimesFM ONNX path |
 | `OPEN_FMCG_SIDECAR_BIN` | bundled binary or `uv` | Override sidecar process |
 | `OPEN_FMCG_DESKTOP_ID` | generated and persisted | Override desktop ID |
-| `OPEN_FMCG_CONFIG_PATH` | `.cache/config.json` or data dir | Override local config path |
+| `OPEN_FMCG_CONFIG_PATH` | `.cache/config.json` or data dir | Override local config path (fallback secrets use sibling `secrets.json`) |
 | `OPEN_FMCG_DATA_DIR` | none | Store config and DB under a custom directory |
 | `OPEN_FMCG_CLOUDFLARE_API_TOKEN` | not persisted | Temporary token for redeploy |
 

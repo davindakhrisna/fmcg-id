@@ -18,6 +18,7 @@ from .calendar_id import (
 )
 from .config import default_db_path
 from .db import open_database
+from .errors import LocalizedRuntimeError, LocalizedValueError
 from .forecast import add_months
 
 SCHEMA_SQL = """
@@ -145,13 +146,11 @@ def month_event_flags(months: list[date]) -> tuple[np.ndarray, np.ndarray]:
     return lebaran, nataru
 
 
-def generate_seed(
-    db_path: Path, as_of: date, *, force: bool = False
-) -> dict[str, int]:
+def generate_seed(db_path: Path, as_of: date, *, force: bool = False) -> dict[str, int]:
     if as_of < date(2016, 1, 1):
         raise ValueError("as_of must be on or after 2016-01-01")
     if as_of > datetime.now(UTC).date() + timedelta(days=1):
-        raise ValueError("as_of tidak boleh di masa depan")
+        raise LocalizedValueError("seed.dateFuture", "as_of must not be in the future")
     rng = np.random.default_rng(20261219)
     series_rows: list[tuple[str, str, str, str, str, str, str, str]] = []
     observations: list[tuple[str, date, float]] = []
@@ -570,10 +569,10 @@ def _write_seed(
 ) -> None:
     if not force and _existing_has_data(db_path):
         message = (
-            f"Database {db_path} sudah berisi data. "
-            "Jalankan dengan --force untuk menimpa."
+            f"Database {db_path} already contains data. "
+            "Run with --force to overwrite it."
         )
-        raise RuntimeError(message)
+        raise LocalizedRuntimeError("seed.databaseHasData", message, path=str(db_path))
     series_frame = pl.DataFrame(
         series_rows,
         schema=[
@@ -617,9 +616,12 @@ _SEED_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _SEED_QUANTILES = ("q10", "q20", "q30", "q40", "q50", "q60", "q70", "q80", "q90")
 _SAMPLE_MARKERS = ("(sample)", "(seed demo)")
 
-def _seed_text(value: object, label: str, *, max_length: int = 200, allow_empty: bool = False) -> str:
+
+def _seed_text(
+    value: object, label: str, *, max_length: int = 200, allow_empty: bool = False
+) -> str:
     if not isinstance(value, str):
-        raise ValueError(f"seed {label} must be a string")
+        raise TypeError(f"seed {label} must be a string")
     text = value.strip()
     if (not text and not allow_empty) or len(text) > max_length:
         raise ValueError(f"seed {label} is empty or too long")
@@ -627,21 +629,26 @@ def _seed_text(value: object, label: str, *, max_length: int = 200, allow_empty:
         raise ValueError(f"seed {label} contains control characters")
     return text
 
+
 def _seed_date(value: object, label: str) -> date:
     text = _seed_text(value, label, max_length=10)
     if not _SEED_DATE_RE.fullmatch(text):
         raise ValueError(f"seed {label} must be YYYY-MM-DD")
     return date.fromisoformat(text)
 
+
 def _seed_number(value: object, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"seed {label} must be a finite number")
+        raise TypeError(f"seed {label} must be a finite number")
     number = float(value)
     if not math.isfinite(number):
         raise ValueError(f"seed {label} must be a finite number")
     return number
 
-def _load_seed_snapshot(conn: duckdb.DuckDBPyConnection, seed_path: Path) -> dict[str, int]:
+
+def _load_seed_snapshot(
+    conn: duckdb.DuckDBPyConnection, seed_path: Path
+) -> dict[str, int]:
     payload = json.loads(seed_path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or payload.get("snapshot_version") != 1:
         raise ValueError("seed snapshot must be a version 1 JSON object")
@@ -652,26 +659,30 @@ def _load_seed_snapshot(conn: duckdb.DuckDBPyConnection, seed_path: Path) -> dic
     if not isinstance(raw_series, list) or not raw_series:
         raise ValueError("seed snapshot must contain series")
     if not isinstance(raw_observations, list):
-        raise ValueError("seed snapshot observations must be an array")
+        raise TypeError("seed snapshot observations must be an array")
     if not isinstance(raw_forecasts, list):
-        raise ValueError("seed snapshot forecasts must be an array")
+        raise TypeError("seed snapshot forecasts must be an array")
     if not isinstance(raw_events, list):
-        raise ValueError("seed snapshot events must be an array")
+        raise TypeError("seed snapshot events must be an array")
     series_rows: list[tuple[object, ...]] = []
     series_ids: set[str] = set()
     for index, item in enumerate(raw_series):
         if not isinstance(item, dict):
-            raise ValueError(f"seed series[{index}] must be an object")
+            raise TypeError(f"seed series[{index}] must be an object")
         series_id = _seed_text(item.get("id"), f"series[{index}].id", max_length=81)
         if series_id in series_ids:
             raise ValueError(f"duplicate seed series id: {series_id}")
         lens = _seed_text(item.get("lens"), f"series[{index}].lens", max_length=1)
-        frequency = _seed_text(item.get("frequency"), f"series[{index}].frequency", max_length=16)
+        frequency = _seed_text(
+            item.get("frequency"), f"series[{index}].frequency", max_length=16
+        )
         if lens not in ("A", "B", "C"):
             raise ValueError(f"invalid seed series lens: {lens}")
         if frequency not in ("daily", "monthly", "quarterly"):
             raise ValueError(f"invalid seed series frequency: {frequency}")
-        source = _seed_text(item.get("source"), f"series[{index}].source", max_length=200)
+        source = _seed_text(
+            item.get("source"), f"series[{index}].source", max_length=200
+        )
         if any(marker in source.lower() for marker in _SAMPLE_MARKERS):
             raise ValueError(f"seed snapshot contains sample data: {series_id}")
         calendar = item.get("calendar") or ""
@@ -685,8 +696,15 @@ def _load_seed_snapshot(conn: duckdb.DuckDBPyConnection, seed_path: Path) -> dic
                 _seed_text(item.get("title"), f"series[{index}].title", max_length=200),
                 _seed_text(item.get("unit"), f"series[{index}].unit", max_length=80),
                 source,
-                _seed_text(item.get("category"), f"series[{index}].category", max_length=200, allow_empty=True),
-                _seed_text(item.get("updated_at"), f"series[{index}].updated_at", max_length=40),
+                _seed_text(
+                    item.get("category"),
+                    f"series[{index}].category",
+                    max_length=200,
+                    allow_empty=True,
+                ),
+                _seed_text(
+                    item.get("updated_at"), f"series[{index}].updated_at", max_length=40
+                ),
                 calendar,
             )
         )
@@ -694,8 +712,10 @@ def _load_seed_snapshot(conn: duckdb.DuckDBPyConnection, seed_path: Path) -> dic
     observation_rows: list[tuple[object, ...]] = []
     for index, item in enumerate(raw_observations):
         if not isinstance(item, dict):
-            raise ValueError(f"seed observations[{index}] must be an object")
-        series_id = _seed_text(item.get("series_id"), f"observations[{index}].series_id", max_length=81)
+            raise TypeError(f"seed observations[{index}] must be an object")
+        series_id = _seed_text(
+            item.get("series_id"), f"observations[{index}].series_id", max_length=81
+        )
         if series_id not in series_ids:
             raise ValueError(f"seed observation references unknown series: {series_id}")
         observation_rows.append(
@@ -708,15 +728,20 @@ def _load_seed_snapshot(conn: duckdb.DuckDBPyConnection, seed_path: Path) -> dic
     forecast_rows: list[tuple[object, ...]] = []
     for index, item in enumerate(raw_forecasts):
         if not isinstance(item, dict):
-            raise ValueError(f"seed forecasts[{index}] must be an object")
-        series_id = _seed_text(item.get("series_id"), f"forecasts[{index}].series_id", max_length=81)
+            raise TypeError(f"seed forecasts[{index}] must be an object")
+        series_id = _seed_text(
+            item.get("series_id"), f"forecasts[{index}].series_id", max_length=81
+        )
         if series_id not in series_ids:
             raise ValueError(f"seed forecast references unknown series: {series_id}")
         horizon = item.get("horizon")
         if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1:
-            raise ValueError(f"seed forecasts[{index}].horizon must be a positive integer")
+            raise ValueError(
+                f"seed forecasts[{index}].horizon must be a positive integer"
+            )
         quantiles = [
-            _seed_number(item.get(key), f"forecasts[{index}].{key}") for key in _SEED_QUANTILES
+            _seed_number(item.get(key), f"forecasts[{index}].{key}")
+            for key in _SEED_QUANTILES
         ]
         if quantiles != sorted(quantiles):
             raise ValueError(f"seed forecasts[{index}] quantiles must be ordered")
@@ -726,14 +751,20 @@ def _load_seed_snapshot(conn: duckdb.DuckDBPyConnection, seed_path: Path) -> dic
                 _seed_date(item.get("ts"), f"forecasts[{index}].ts"),
                 horizon,
                 *quantiles,
-                _seed_text(item.get("model"), f"forecasts[{index}].model", max_length=200),
-                _seed_text(item.get("generated_at"), f"forecasts[{index}].generated_at", max_length=40),
+                _seed_text(
+                    item.get("model"), f"forecasts[{index}].model", max_length=200
+                ),
+                _seed_text(
+                    item.get("generated_at"),
+                    f"forecasts[{index}].generated_at",
+                    max_length=40,
+                ),
             )
         )
     event_rows: list[tuple[object, ...]] = []
     for index, item in enumerate(raw_events):
         if not isinstance(item, dict):
-            raise ValueError(f"seed events[{index}] must be an object")
+            raise TypeError(f"seed events[{index}] must be an object")
         event_rows.append(
             (
                 _seed_date(item.get("ts"), f"events[{index}].ts"),
@@ -793,9 +824,7 @@ def _load_seed_snapshot(conn: duckdb.DuckDBPyConnection, seed_path: Path) -> dic
         view = f"_seed_import_{table}"
         conn.register(view, frame)
         try:
-            conn.execute(
-                f"INSERT OR REPLACE INTO {table} SELECT * FROM {view}"
-            )
+            conn.execute(f"INSERT OR REPLACE INTO {table} SELECT * FROM {view}")
         finally:
             conn.unregister(view)
 
@@ -815,6 +844,7 @@ def _load_seed_snapshot(conn: duckdb.DuckDBPyConnection, seed_path: Path) -> dic
         "forecasts": len(forecast_rows),
         "events": len(event_rows),
     }
+
 
 def init_database(
     db_path: Path | None = None,

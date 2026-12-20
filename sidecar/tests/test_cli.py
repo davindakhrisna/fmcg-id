@@ -14,7 +14,7 @@ def test_seed_cli_creates_database_and_requires_force(tmp_path: Path, capsys) ->
 
     code = seed_main(["--db", str(db_path), "--as-of", "2026-12-19"])
     assert code == 1
-    assert "sudah berisi data" in capsys.readouterr().err
+    assert "already contains data" in capsys.readouterr().err
 
     code = seed_main(["--db", str(db_path), "--as-of", "2026-12-19", "--force"])
     assert code == 0
@@ -35,13 +35,8 @@ def test_snapshot_cli_cloud_vs_dashboard(tmp_path: Path, capsys) -> None:
     dashboard_path = tmp_path / "dashboard.json"
     assert snapshot_main(["--db", str(db_path), "--out", str(cloud_path)]) == 0
     capsys.readouterr()
-    assert (
-        snapshot_main(
-            ["--db", str(db_path), "--full", "--out", str(full_path)]
-        )
-        == 1
-    )
-    assert "Terlalu banyak observasi" in capsys.readouterr().err
+    assert snapshot_main(["--db", str(db_path), "--full", "--out", str(full_path)]) == 1
+    assert "Too many observations" in capsys.readouterr().err
     assert (
         snapshot_main(
             ["--db", str(db_path), "--dashboard", "--out", str(dashboard_path)]

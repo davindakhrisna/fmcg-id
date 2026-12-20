@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -10,6 +9,11 @@ import duckdb
 from huggingface_hub.errors import HfHubHTTPError, LocalEntryNotFoundError
 
 from .config import DEFAULT_MODEL_FILENAME, default_db_path, default_model_path
+from .errors import (
+    LocalizedError,
+    LocalizedValueError,
+    report_error,
+)
 from .forecast import run_forecast
 from .model import fetch_model
 from .seed import init_database, run_seed
@@ -17,8 +21,10 @@ from .snapshot import build_cloud_snapshot, build_dashboard
 
 CLI_ERRORS = (
     OSError,
+    TypeError,
     ValueError,
     RuntimeError,
+    LocalizedError,
     duckdb.Error,
     HfHubHTTPError,
     LocalEntryNotFoundError,
@@ -43,7 +49,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--threads", type=int, default=2)
     args = parser.parse_args(argv)
     if args.threads < 1:
-        print("forecast failed: --threads harus >= 1", file=sys.stderr)
+        report_error(
+            "forecast",
+            LocalizedValueError("cli.threadsInvalid", "threads must be at least 1"),
+        )
         return 1
     try:
         summary = run_forecast(
@@ -53,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
             threads=args.threads,
         )
     except CLI_ERRORS as error:
-        print(f"forecast failed: {error}", file=sys.stderr)
+        report_error("forecast", error)
         return 1
     print(json.dumps(summary, indent=2))
     return 0
@@ -70,7 +79,7 @@ def fetch_model_main(argv: list[str] | None = None) -> int:
     try:
         path = fetch_model(args.out, args.filename)
     except CLI_ERRORS as error:
-        print(f"download failed: {error}", file=sys.stderr)
+        report_error("download", error)
         return 1
     print(path)
     return 0
@@ -99,7 +108,7 @@ def init_main(argv: list[str] | None = None) -> int:
             args.db, purge_sample=args.purge_sample, seed_json=args.seed_json
         )
     except CLI_ERRORS as error:
-        print(f"init failed: {error}", file=sys.stderr)
+        report_error("init", error)
         return 1
     print(json.dumps(summary, indent=2))
     return 0
@@ -125,7 +134,7 @@ def seed_main(argv: list[str] | None = None) -> int:
     try:
         summary = run_seed(args.db, args.as_of, force=args.force)
     except CLI_ERRORS as error:
-        print(f"seed failed: {error}", file=sys.stderr)
+        report_error("seed", error)
         return 1
     print(json.dumps({"db": str(args.db), **summary}, indent=2))
     return 0
@@ -176,6 +185,6 @@ def snapshot_main(argv: list[str] | None = None) -> int:
         else:
             print(text)
     except CLI_ERRORS as error:
-        print(f"snapshot failed: {error}", file=sys.stderr)
+        report_error("snapshot", error)
         return 1
     return 0

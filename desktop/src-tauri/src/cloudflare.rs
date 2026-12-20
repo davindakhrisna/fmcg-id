@@ -5,6 +5,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use ureq::Agent;
 
+use crate::errors;
+
 const API_BASE: &str = "https://api.cloudflare.com/client/v4";
 const WORKER_BUNDLE: &str = include_str!("../resources/open-fmcg-worker.js");
 const MIGRATION_SQL: &str = include_str!("../../../worker/migrations/0001_init.sql");
@@ -17,24 +19,61 @@ struct CfError {
     status: Option<u16>,
     code: Option<i64>,
     message: String,
+    token: Option<String>,
+}
+
+impl CfError {
+    fn local(code: &str, params: Value, message: impl Into<String>) -> Self {
+        Self {
+            status: None,
+            code: None,
+            message: message.into(),
+            token: Some(errors::error_with(code, params)),
+        }
+    }
+
+    fn api(status: Option<u16>, code: Option<i64>, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+            token: None,
+        }
+    }
+
+    fn with_token(token: String, message: impl Into<String>) -> Self {
+        Self {
+            status: None,
+            code: None,
+            message: message.into(),
+            token: Some(token),
+        }
+    }
 }
 
 impl fmt::Display for CfError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match (self.status, self.code) {
-            (Some(status), Some(code)) => {
-                write!(
-                    f,
-                    "Cloudflare API gagal (HTTP {status}, kode {code}): {}",
-                    self.message
-                )
-            }
-            (Some(status), None) => {
-                write!(f, "Cloudflare API gagal (HTTP {status}): {}", self.message)
-            }
-            (None, Some(code)) => write!(f, "Cloudflare API gagal (kode {code}): {}", self.message),
-            (None, None) => write!(f, "Cloudflare API gagal: {}", self.message),
+        if let Some(token) = &self.token {
+            return f.write_str(token);
         }
+        let token = match (self.status, self.code) {
+            (Some(status), Some(code)) => errors::error_with(
+                "cloudflare.apiHttpCode",
+                json!({ "status": status, "code": code, "message": self.message }),
+            ),
+            (Some(status), None) => errors::error_with(
+                "cloudflare.apiHttp",
+                json!({ "status": status, "message": self.message }),
+            ),
+            (None, Some(code)) => errors::error_with(
+                "cloudflare.apiCode",
+                json!({ "code": code, "message": self.message }),
+            ),
+            (None, None) => {
+                errors::error_with("cloudflare.api", json!({ "message": self.message }))
+            }
+        };
+        f.write_str(&token)
     }
 }
 
@@ -103,18 +142,16 @@ impl CfClient {
     ) -> Result<Value, CfError> {
         match response {
             Ok(response) => {
-                let value = response.into_json::<Value>().map_err(|error| CfError {
-                    status: None,
-                    code: None,
-                    message: format!("respons bukan JSON valid: {error}"),
+                let value = response.into_json::<Value>().map_err(|error| {
+                    CfError::local(
+                        "cloudflare.invalidJson",
+                        json!({ "error": error.to_string() }),
+                        error.to_string(),
+                    )
                 })?;
                 if value.get("success").and_then(Value::as_bool) == Some(false) {
                     let (code, message) = error_details(&value);
-                    return Err(CfError {
-                        status: None,
-                        code,
-                        message,
-                    });
+                    return Err(CfError::api(None, code, message));
                 }
                 Ok(value.get("result").cloned().unwrap_or(Value::Null))
             }
@@ -125,17 +162,13 @@ impl CfClient {
                     Err(_) if text.trim().is_empty() => (None, format!("HTTP {status}")),
                     Err(_) => (None, text.trim().to_string()),
                 };
-                Err(CfError {
-                    status: Some(status),
-                    code,
-                    message,
-                })
+                Err(CfError::api(Some(status), code, message))
             }
-            Err(error) => Err(CfError {
-                status: None,
-                code: None,
-                message: error.to_string(),
-            }),
+            Err(error) => Err(CfError::local(
+                "cloudflare.networkFailed",
+                json!({ "error": error.to_string() }),
+                error.to_string(),
+            )),
         }
     }
 
@@ -146,11 +179,11 @@ impl CfClient {
             .and_then(Value::as_str)
             .unwrap_or_default();
         if status != "active" {
-            return Err(CfError {
-                status: None,
-                code: None,
-                message: format!("token Cloudflare tidak aktif (status: {status})"),
-            });
+            return Err(CfError::local(
+                "cloudflare.tokenInactive",
+                json!({ "status": status }),
+                status,
+            ));
         }
         Ok(())
     }
@@ -190,10 +223,12 @@ impl CfClient {
             .and_then(Value::as_str)
             .or_else(|| created.get("id").and_then(Value::as_str))
             .map(str::to_string)
-            .ok_or_else(|| CfError {
-                status: None,
-                code: None,
-                message: "respons pembuatan D1 tidak berisi uuid".to_string(),
+            .ok_or_else(|| {
+                CfError::local(
+                    "cloudflare.missingDatabaseId",
+                    json!({}),
+                    "missing D1 database id",
+                )
             })
     }
 
@@ -204,11 +239,7 @@ impl CfClient {
             for entry in entries {
                 if entry.get("success").and_then(Value::as_bool) == Some(false) {
                     let (code, message) = error_details(entry);
-                    return Err(CfError {
-                        status: None,
-                        code,
-                        message,
-                    });
+                    return Err(CfError::api(None, code, message));
                 }
             }
         }
@@ -218,11 +249,11 @@ impl CfClient {
     fn migrate(&self, account_id: &str, database_id: &str) -> Result<(), CfError> {
         let statements = split_sql_statements(MIGRATION_SQL);
         if statements.is_empty() {
-            return Err(CfError {
-                status: None,
-                code: None,
-                message: "migrasi D1 kosong".to_string(),
-            });
+            return Err(CfError::local(
+                "cloudflare.emptyMigrations",
+                json!({}),
+                "empty D1 migrations",
+            ));
         }
         for statement in statements {
             self.d1_query(account_id, database_id, &statement)?;
@@ -262,11 +293,8 @@ impl CfClient {
             let candidate = match &explicit {
                 Some(value) => value.clone(),
                 None => {
-                    let suffix = random_hex(4).map_err(|message| CfError {
-                        status: None,
-                        code: None,
-                        message,
-                    })?;
+                    let suffix = random_hex(4)
+                        .map_err(|message| CfError::with_token(message, "random unavailable"))?;
                     format!("open-fmcg-{suffix}")
                 }
             };
@@ -289,11 +317,11 @@ impl CfClient {
                 Err(error) => return Err(error),
             }
         }
-        Err(CfError {
-            status: None,
-            code: Some(10031),
-            message: "tidak bisa mendaftarkan subdomain workers.dev otomatis".to_string(),
-        })
+        Err(CfError::local(
+            "cloudflare.subdomainUnavailable",
+            json!({}),
+            "could not register workers.dev subdomain",
+        ))
     }
 
     fn upload_worker(
@@ -304,7 +332,7 @@ impl CfClient {
         public_base_url: &str,
     ) -> Result<(), CfError> {
         let metadata = worker_metadata(database_id, public_base_url);
-            let boundary = multipart_boundary();
+        let boundary = multipart_boundary();
         let content_type = format!("multipart/form-data; boundary={boundary}");
         let body = build_worker_upload_body(&boundary, &metadata, WORKER_BUNDLE);
         let url = format!("{API_BASE}/accounts/{account_id}/workers/scripts/{script_name}");
@@ -361,11 +389,11 @@ impl CfClient {
 
 fn select_account(accounts: &[Value]) -> Result<String, CfError> {
     if accounts.is_empty() {
-        return Err(CfError {
-            status: None,
-            code: None,
-            message: "akun Cloudflare tidak ditemukan untuk token ini".to_string(),
-        });
+        return Err(CfError::local(
+            "cloudflare.accountNotFound",
+            json!({}),
+            "no Cloudflare account found",
+        ));
     }
     if accounts.len() > 1 {
         let options = accounts
@@ -377,35 +405,33 @@ fn select_account(accounts: &[Value]) -> Result<String, CfError> {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        return Err(CfError {
-            status: None,
-            code: None,
-            message: format!(
-                "token ini punya lebih dari satu akun Cloudflare; isi Account ID eksplisit: {options}"
-            ),
-        });
+        return Err(CfError::local(
+            "cloudflare.multipleAccounts",
+            json!({ "options": options }),
+            options,
+        ));
     }
     accounts[0]
         .get("id")
         .and_then(Value::as_str)
         .map(str::to_string)
-        .ok_or_else(|| CfError {
-            status: None,
-            code: None,
-            message: "respons daftar akun tidak berisi id".to_string(),
+        .ok_or_else(|| {
+            CfError::local(
+                "cloudflare.missingAccountId",
+                json!({}),
+                "account list response has no id",
+            )
         })
 }
 
 fn validate_existing_subdomain(existing: &str, requested: Option<&str>) -> Result<String, CfError> {
     if let Some(requested) = requested {
         if requested != existing {
-            return Err(CfError {
-                status: None,
-                code: None,
-                message: format!(
-                    "akun ini sudah memakai subdomain workers.dev '{existing}'; kosongkan subdomain atau pakai '{existing}'"
-                ),
-            });
+            return Err(CfError::local(
+                "cloudflare.subdomainInUse",
+                json!({ "existing": existing }),
+                existing,
+            ));
         }
     }
     Ok(existing.to_string())
@@ -451,11 +477,11 @@ fn normalize_subdomain(value: &str) -> Result<String, CfError> {
             .chars()
             .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-');
     if !valid {
-        return Err(CfError {
-            status: None,
-            code: None,
-            message: "subdomain workers.dev tidak valid".to_string(),
-        });
+        return Err(CfError::local(
+            "cloudflare.invalidSubdomain",
+            json!({}),
+            "invalid workers.dev subdomain",
+        ));
     }
     Ok(normalized)
 }
@@ -546,8 +572,12 @@ fn build_worker_upload_body(boundary: &str, metadata: &Value, worker_bundle: &st
 
 pub(crate) fn random_hex(byte_count: usize) -> Result<String, String> {
     let mut bytes = vec![0u8; byte_count];
-    getrandom::fill(&mut bytes)
-        .map_err(|error| format!("sumber acak OS tidak tersedia: {error}"))?;
+    getrandom::fill(&mut bytes).map_err(|error| {
+        errors::error_with(
+            "cloudflare.randomFailed",
+            json!({ "error": error.to_string() }),
+        )
+    })?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
@@ -561,7 +591,10 @@ pub(crate) fn validate_script_name(value: &str) -> Result<String, String> {
         && !trimmed.starts_with('-')
         && !trimmed.ends_with('-');
     if !valid {
-        return Err("nama Worker tidak valid (pakai huruf kecil, angka, tanda hubung)".to_string());
+        return Err(errors::error_with(
+            "cloudflare.invalidWorkerName",
+            json!({ "name": value }),
+        ));
     }
     Ok(trimmed.to_string())
 }
@@ -597,13 +630,19 @@ fn d1_database_name(script_name: &str, desktop_id: &str) -> Result<String, Strin
         suffix.as_str()
     };
     if suffix.is_empty() {
-        return Err("desktop id tidak valid untuk nama database D1".to_string());
+        return Err(errors::error_with(
+            "cloudflare.invalidDesktopId",
+            json!({ "desktopId": desktop_id }),
+        ));
     }
     let max_base = 64usize.saturating_sub(suffix.len() + 1);
     let base: String = script_name.chars().take(max_base).collect();
     let base = base.trim_matches('-');
     if base.is_empty() {
-        return Err("nama Worker tidak valid untuk nama database D1".to_string());
+        return Err(errors::error_with(
+            "cloudflare.invalidDatabaseWorkerName",
+            json!({ "name": script_name }),
+        ));
     }
     Ok(format!("{base}-{suffix}"))
 }
@@ -611,7 +650,7 @@ fn d1_database_name(script_name: &str, desktop_id: &str) -> Result<String, Strin
 pub(crate) fn provision_worker(request: &ProvisionRequest<'_>) -> Result<ProvisionResult, String> {
     let token = request.api_token.trim();
     if token.is_empty() {
-        return Err("Cloudflare API token wajib diisi".to_string());
+        return Err(errors::error("cloudflare.tokenRequired"));
     }
     let script_name = validate_script_name(request.script_name)?;
     let client = CfClient::new(token);

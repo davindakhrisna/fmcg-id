@@ -7,5 +7,5 @@ import App from "./App.svelte";
 import "./app.css";
 
 const target = document.getElementById("app");
-if (!target) throw new Error("Elemen #app tidak ditemukan");
+if (!target) throw new Error("Element #app not found");
 mount(App, { target });

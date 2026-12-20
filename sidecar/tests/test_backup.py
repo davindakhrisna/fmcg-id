@@ -16,7 +16,7 @@ def test_export_and_import_roundtrip(tmp_path: Path) -> None:
     assert "schema.sql" in summary["files"]
     assert any(name.endswith(".parquet") for name in summary["files"])
 
-    with pytest.raises(RuntimeError, match="tidak kosong"):
+    with pytest.raises(RuntimeError, match="not empty"):
         export_database(source, backup_dir)
 
     restored = tmp_path / "restored.duckdb"
@@ -33,7 +33,7 @@ def test_export_and_import_roundtrip(tmp_path: Path) -> None:
     finally:
         conn.close()
 
-    with pytest.raises(RuntimeError, match="sudah ada"):
+    with pytest.raises(RuntimeError, match="already exists"):
         import_database(restored, backup_dir)
     replaced = import_database(restored, backup_dir, force=True)
     assert replaced["counts"]["series"] == 32

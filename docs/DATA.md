@@ -104,7 +104,7 @@ Google Trends is always labeled as a search-interest proxy. It is not e-commerce
 
 ## BPS Web API key
 
-A free BPS Web API key can be saved from Settings. It is stored in local `config.json` with mode `0600` on Unix and is not sent to Cloudflare. On app launch the key is passed to the sidecar through the `BPS_API_KEY` environment variable for automatic BPS inflation ingest.
+A free BPS Web API key can be saved from Settings. It is stored in the OS credential vault (Windows Credential Manager, macOS Keychain, Linux Secret Service); when Linux Secret Service is unavailable it falls back to `secrets.json` with mode `0600` on Unix. It is not sent to Cloudflare. On app launch the key is passed to the sidecar through the `BPS_API_KEY` environment variable for automatic BPS inflation ingest.
 
 ## Backup and restore
 

@@ -7,7 +7,6 @@ import math
 import os
 import re
 import ssl
-import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -32,6 +31,14 @@ import polars as pl
 
 from .config import default_db_path
 from .db import open_database
+from .errors import (
+    LocalizedError,
+    LocalizedFileNotFoundError,
+    LocalizedRuntimeError,
+    LocalizedTypeError,
+    LocalizedValueError,
+    report_error,
+)
 from .seed import SCHEMA_SQL
 
 ENSURE_SCHEMA_SQL = SCHEMA_SQL.replace(
@@ -52,6 +59,7 @@ CLI_ERRORS = (
     TypeError,
     ValueError,
     RuntimeError,
+    LocalizedError,
     csv.Error,
     duckdb.Error,
 )
@@ -69,12 +77,12 @@ def _require_text(
     value: object, label: str, max_length: int, *, allow_empty: bool = False
 ) -> str:
     if not isinstance(value, str):
-        raise TypeError(f"{label} harus berupa string")
+        raise TypeError(f"{label} must be a string")
     cleaned = value.strip()
     if not cleaned and not allow_empty:
-        raise ValueError(f"{label} tidak boleh kosong")
+        raise ValueError(f"{label} must not be empty")
     if len(cleaned) > max_length:
-        raise ValueError(f"{label} terlalu panjang (maks {max_length})")
+        raise ValueError(f"{label} is too long (max {max_length})")
     return cleaned
 
 
@@ -83,15 +91,15 @@ def _validate_series_meta(meta: dict[str, str]) -> dict[str, str]:
     lens = meta.get("lens", "")
     frequency = meta.get("frequency", "")
     if not isinstance(series_id, str) or not SERIES_ID_RE.match(series_id):
-        raise ValueError(f"series_id tidak valid: {series_id!r}")
+        raise ValueError(f"invalid series_id: {series_id!r}")
     if lens not in LENSES:
-        raise ValueError(f"lens harus salah satu dari {LENSES}")
+        raise ValueError(f"lens must be one of {LENSES}")
     if frequency not in FREQUENCIES:
-        raise ValueError(f"frequency harus salah satu dari {FREQUENCIES}")
+        raise ValueError(f"frequency must be one of {FREQUENCIES}")
     expected_prefix = f"{lens.lower()}:"
     if not series_id.startswith(expected_prefix):
         raise ValueError(
-            f"series_id {series_id} harus diawali '{expected_prefix}' untuk lensa {lens}"
+            f"series_id {series_id} must start with '{expected_prefix}' for lens {lens}"
         )
     cleaned = dict(meta)
     cleaned["id"] = series_id
@@ -107,7 +115,7 @@ def _validate_series_meta(meta: dict[str, str]) -> dict[str, str]:
         meta.get("calendar", "") or "", "calendar", 16, allow_empty=True
     )
     if calendar not in ("", "trading", "calendar"):
-        raise ValueError("calendar harus 'trading', 'calendar', atau kosong")
+        raise ValueError("calendar must be 'trading', 'calendar', or empty")
     cleaned["calendar"] = calendar
     return cleaned
 
@@ -131,7 +139,7 @@ class RateLimitedFetcher:
         ssl_context: ssl.SSLContext | None = None,
     ) -> None:
         if min_interval < 0:
-            raise ValueError("min_interval tidak boleh negatif")
+            raise ValueError("min_interval must not be negative")
         self._ssl_context = ssl_context or ssl.create_default_context(
             cafile=certifi.where()
         )
@@ -155,7 +163,7 @@ class RateLimitedFetcher:
     def fetch(self, url: str) -> bytes:
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            raise ValueError(f"URL tidak valid: {url}")
+            raise ValueError(f"invalid URL: {url}")
         host = parsed.netloc
         self._wait_for_host(host)
 
@@ -172,7 +180,7 @@ class RateLimitedFetcher:
                 ) as response:
                     payload = response.read()
                 if not isinstance(payload, (bytes, bytearray)):
-                    raise TypeError(f"Respons bukan bytes untuk {url}")
+                    raise TypeError(f"response is not bytes for {url}")
                 return bytes(payload)
             except HTTPError as error:
                 last_error = f"HTTP {error.code}"
@@ -192,7 +200,12 @@ class RateLimitedFetcher:
                     break
                 self._sleep(min(self.backoff ** (attempt + 1), 30.0))
             self._wait_for_host(host)
-        raise RuntimeError(f"Gagal mengambil {url}: {last_error}")
+        raise LocalizedRuntimeError(
+            "ingest.fetchFailed",
+            f"Failed to fetch {url}: {last_error}",
+            url=url,
+            error=str(last_error),
+        )
 
 
 def _upsert_points(
@@ -206,21 +219,21 @@ def _upsert_points(
     full_meta = _validate_series_meta({**meta, "source": source})
     series_id = full_meta["id"]
     if not points:
-        raise ValueError(f"Tidak ada observasi untuk {series_id}")
+        raise ValueError(f"No observations for {series_id}")
     latest_allowed = _today_utc() + timedelta(days=1)
     seen: set[date] = set()
     for ts, value in points:
         if not isinstance(ts, date):
-            raise TypeError(f"Tanggal tidak valid untuk {series_id}: {ts!r}")
+            raise TypeError(f"invalid date for {series_id}: {ts!r}")
         if ts > latest_allowed:
             raise ValueError(
-                f"Tanggal observasi {ts.isoformat()} berada di masa depan untuk {series_id}"
+                f"observation date {ts.isoformat()} is in the future for {series_id}"
             )
         if ts in seen:
-            raise ValueError(f"Tanggal duplikat {ts.isoformat()} pada {series_id}")
+            raise ValueError(f"duplicate date {ts.isoformat()} for {series_id}")
         seen.add(ts)
         if not math.isfinite(value):
-            raise ValueError(f"Nilai non-finite pada {series_id} {ts.isoformat()}")
+            raise ValueError(f"non-finite value for {series_id} {ts.isoformat()}")
     ordered = sorted(points, key=lambda item: item[0])
 
     existing = conn.execute(
@@ -233,8 +246,8 @@ def _upsert_points(
             or existing_frequency != full_meta["frequency"]
         ):
             raise ValueError(
-                f"Series {series_id} sudah ada dengan lensa/frekuensi berbeda "
-                f"({existing_lens}/{existing_frequency}); tidak ditimpa"
+                f"Series {series_id} already exists with a different lens/frequency "
+                f"({existing_lens}/{existing_frequency}); not overwritten"
             )
         if (
             mode == "replace"
@@ -372,7 +385,7 @@ def parse_yahoo_chart(payload: bytes, symbol: str) -> list[tuple[date, float]]:
         document = json.loads(payload)
         chart = document["chart"]
         if not isinstance(chart, dict):
-            raise TypeError("chart bukan objek")
+            raise TypeError("chart is not an object")
         if chart.get("error"):
             raise ValueError(str(chart["error"]))
         result = chart["result"][0]
@@ -389,10 +402,10 @@ def parse_yahoo_chart(payload: bytes, symbol: str) -> list[tuple[date, float]]:
                 closes = adj_values
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
         raise ValueError(
-            f"Format respons Yahoo tidak valid untuk {symbol}: {error}"
+            f"Invalid Yahoo response format for {symbol}: {error}"
         ) from error
     if len(timestamps) != len(closes):
-        raise ValueError(f"Panjang timestamp dan close berbeda untuk {symbol}")
+        raise ValueError(f"timestamp and close length differ for {symbol}")
     values: dict[date, float] = {}
     for timestamp, close in zip(timestamps, closes, strict=True):
         if close is None or isinstance(close, bool):
@@ -404,7 +417,7 @@ def parse_yahoo_chart(payload: bytes, symbol: str) -> list[tuple[date, float]]:
         day = datetime.fromtimestamp(int(timestamp), tz=UTC).date()
         values[day] = float(close)
     if not values:
-        raise ValueError(f"Yahoo tidak mengembalikan data close untuk {symbol}")
+        raise ValueError(f"Yahoo returned no close data for {symbol}")
     return sorted(values.items())
 
 
@@ -431,7 +444,7 @@ def ingest_yahoo(
         unique_symbols = list(dict.fromkeys(symbols))
         unknown = [symbol for symbol in unique_symbols if symbol not in YAHOO_SPECS]
         if unknown:
-            raise ValueError(f"Simbol Yahoo tidak dikenal: {', '.join(unknown)}")
+            raise ValueError(f"Unknown Yahoo symbols: {', '.join(unknown)}")
         specs = [YAHOO_SPECS[symbol] for symbol in unique_symbols]
     else:
         specs = list(YAHOO_SPECS.values())
@@ -503,7 +516,7 @@ FINANCIAL_SPECS = {
 def _parse_idn_amount(value: str) -> float:
     text = re.sub(r"\s+", "", value)
     if not text:
-        raise ValueError("nominal laporan keuangan kosong")
+        raise ValueError("empty financial statement amount")
     negative = False
     if text.startswith("(") and text.endswith(")"):
         negative = True
@@ -512,7 +525,7 @@ def _parse_idn_amount(value: str) -> float:
         negative = not negative
         text = text[1:]
     if not text or not re.fullmatch(r"[\d.,]+", text) or not re.search(r"\d", text):
-        raise ValueError(f"nominal laporan keuangan tidak valid: {value!r}")
+        raise ValueError(f"invalid financial statement amount: {value!r}")
     if "," in text and "." in text:
         if text.rfind(",") > text.rfind("."):
             text = text.replace(".", "").replace(",", ".")
@@ -528,7 +541,7 @@ def _parse_idn_amount(value: str) -> float:
             text = text.replace(",", ".")
     amount = float(text)
     if not math.isfinite(amount):
-        raise ValueError(f"nominal laporan keuangan tidak valid: {value!r}")
+        raise ValueError(f"invalid financial statement amount: {value!r}")
     return -amount if negative else amount
 
 
@@ -537,7 +550,7 @@ def _parse_idn_financial_cell(cell_html: str) -> float:
         r"<em\b[^>]*\btitle=[\"']([^\"']+)[\"']", cell_html, re.IGNORECASE
     )
     if unit_match is None:
-        raise ValueError("satuan nominal laporan keuangan tidak ditemukan")
+        raise ValueError("financial statement amount unit not found")
     unit = unescape(unit_match.group(1)).strip().lower()
     if unit in {"million idr", "millions idr", "juta idr"}:
         multiplier = 0.001
@@ -546,7 +559,7 @@ def _parse_idn_financial_cell(cell_html: str) -> float:
     elif unit in {"thousand idr", "ribu idr"}:
         multiplier = 0.000001
     else:
-        raise ValueError(f"satuan nominal laporan keuangan tidak didukung: {unit}")
+        raise ValueError(f"unsupported financial statement amount unit: {unit}")
     without_unit = re.sub(
         r"<em\b[^>]*>.*?</em>", " ", cell_html, flags=re.IGNORECASE | re.DOTALL
     )
@@ -561,7 +574,7 @@ def parse_idn_financials(html: str) -> list[tuple[date, float, float]]:
         re.IGNORECASE | re.DOTALL,
     )
     if table_match is None:
-        raise ValueError("tabel laporan keuangan IDNFinancials tidak ditemukan")
+        raise ValueError("IDNFinancials financial table not found")
     table_html = table_match.group(1)
     body_match = re.search(
         r"<tbody\b[^>]*>(.*?)</tbody>",
@@ -573,7 +586,7 @@ def parse_idn_financials(html: str) -> list[tuple[date, float, float]]:
         r"<tr\b[^>]*>(.*?)</tr>", rows_html, re.IGNORECASE | re.DOTALL
     )
     if not row_matches:
-        raise ValueError("tabel laporan keuangan IDNFinancials kosong")
+        raise ValueError("IDNFinancials financial table is empty")
     rows: list[tuple[date, float, float]] = []
     seen: set[date] = set()
     for row_html in row_matches:
@@ -585,18 +598,18 @@ def parse_idn_financials(html: str) -> list[tuple[date, float, float]]:
         period_text = unescape(re.sub(r"<[^>]+>", " ", cells[0])).strip()
         period_match = FINANCIAL_PERIOD_RE.search(period_text)
         if period_match is None:
-            raise ValueError(f"periode kuartal tidak dikenali: {period_text!r}")
+            raise ValueError(f"unrecognized quarter period: {period_text!r}")
         quarter = int(period_match.group(1))
         year = int(period_match.group(2))
         ts = date(year, (quarter - 1) * 3 + 1, 1)
         if ts in seen:
-            raise ValueError(f"kuartal duplikat pada tabel: {period_text}")
+            raise ValueError(f"duplicate quarter in table: {period_text}")
         seen.add(ts)
         revenue = _parse_idn_financial_cell(cells[1])
         profit = _parse_idn_financial_cell(cells[2])
         rows.append((ts, round(revenue, 3), round(profit, 3)))
     if not rows:
-        raise ValueError("tabel laporan keuangan IDNFinancials tidak berisi kuartal")
+        raise ValueError("IDNFinancials financial table has no quarters")
     return sorted(rows, key=lambda item: item[0])
 
 
@@ -615,8 +628,8 @@ def ingest_financials(
         unknown = [ticker for ticker in unique_tickers if ticker not in FINANCIAL_SPECS]
         if unknown:
             raise ValueError(
-                f"Ticker keuangan tidak didukung: {', '.join(unknown)} "
-                f"(pilihan: {', '.join(FINANCIAL_SPECS)})"
+                f"Unsupported financial tickers: {', '.join(unknown)} "
+                f"(options: {', '.join(FINANCIAL_SPECS)})"
             )
         specs = [FINANCIAL_SPECS[ticker] for ticker in unique_tickers]
     else:
@@ -677,11 +690,16 @@ def ingest_financials(
 
 def parse_csv_points(content: str, frequency: str) -> list[tuple[date, float]]:
     if frequency not in FREQUENCIES:
-        raise ValueError(f"frequency harus salah satu dari {FREQUENCIES}")
+        raise LocalizedValueError(
+            "csv.frequencyInvalid",
+            f"frequency must be one of {FREQUENCIES}",
+        )
     reader = csv.DictReader(content.splitlines())
     fields = set(reader.fieldnames or [])
     if not {"ts", "value"}.issubset(fields):
-        raise ValueError("CSV harus memiliki kolom ts dan value")
+        raise LocalizedValueError(
+            "csv.missingColumns", "CSV must contain ts and value columns"
+        )
     latest_allowed = _today_utc() + timedelta(days=1)
     points: dict[date, float] = {}
     for line_number, row in enumerate(reader, start=2):
@@ -690,30 +708,56 @@ def parse_csv_points(content: str, frequency: str) -> list[tuple[date, float]]:
         try:
             ts = date.fromisoformat(raw_ts)
         except ValueError as error:
-            raise ValueError(
-                f"Baris {line_number}: tanggal tidak valid {raw_ts!r}"
+            raise LocalizedValueError(
+                "csv.invalidDate",
+                f"Row {line_number}: invalid date {raw_ts!r}",
+                line=line_number,
+                value=raw_ts,
             ) from error
         if ts > latest_allowed:
-            raise ValueError(f"Baris {line_number}: tanggal di masa depan {raw_ts}")
+            raise LocalizedValueError(
+                "csv.futureDate",
+                f"Row {line_number}: future date {raw_ts}",
+                line=line_number,
+                value=raw_ts,
+            )
         if frequency == "monthly" and ts.day != 1:
-            raise ValueError(f"Baris {line_number}: data bulanan harus tanggal 1")
+            raise LocalizedValueError(
+                "csv.monthlyNotFirst",
+                f"Row {line_number}: monthly data must use day 1",
+                line=line_number,
+            )
         if frequency == "quarterly" and (ts.day != 1 or ts.month not in (1, 4, 7, 10)):
-            raise ValueError(
-                f"Baris {line_number}: data triwulanan harus awal kuartal (Jan/Apr/Jul/Okt tanggal 1)"
+            raise LocalizedValueError(
+                "csv.quarterlyNotStart",
+                f"Row {line_number}: quarterly data must start a quarter (Jan/Apr/Jul/Oct day 1)",
+                line=line_number,
             )
         try:
             value = float(raw_value)
         except ValueError as error:
-            raise ValueError(
-                f"Baris {line_number}: nilai tidak valid {raw_value!r}"
+            raise LocalizedValueError(
+                "csv.invalidValue",
+                f"Row {line_number}: invalid value {raw_value!r}",
+                line=line_number,
+                value=raw_value,
             ) from error
         if not math.isfinite(value):
-            raise ValueError(f"Baris {line_number}: nilai non-finite")
+            raise LocalizedValueError(
+                "csv.nonFinite",
+                f"Row {line_number}: non-finite value",
+                line=line_number,
+            )
         if ts in points:
-            raise ValueError(f"Baris {line_number}: tanggal duplikat {ts.isoformat()}")
+            raise LocalizedValueError(
+                "csv.duplicateDate",
+                f"Row {line_number}: duplicate date {ts.isoformat()}",
+                line=line_number,
+                date=ts.isoformat(),
+            )
         points[ts] = value
     if not points:
-        raise ValueError("CSV tidak berisi data")
+        raise LocalizedValueError("csv.empty", "CSV contains no data")
     return sorted(points.items())
 
 
@@ -744,7 +788,11 @@ def ingest_csv(
         }
     )
     if not csv_path.is_file():
-        raise FileNotFoundError(f"File CSV tidak ditemukan: {csv_path}")
+        raise LocalizedFileNotFoundError(
+            "csv.fileMissing",
+            f"CSV file not found: {csv_path}",
+            path=str(csv_path),
+        )
     points = parse_csv_points(csv_path.read_text(encoding="utf-8-sig"), frequency)
     _write_series(
         db_path or default_db_path(), [(meta, points, meta["source"])], mode="replace"
@@ -771,13 +819,17 @@ def _iter_ld_nodes(value: object) -> Iterator[dict[str, Any]]:
 
 def _parse_price(value: object) -> float:
     if isinstance(value, bool):
-        raise TypeError("Harga boolean tidak valid")
+        raise LocalizedTypeError(
+            "sku.priceInvalid", "Invalid boolean price", value=str(value)
+        )
     if isinstance(value, (int, float)):
         price = float(value)
     elif isinstance(value, str):
         text = re.sub(r"[^0-9.,-]", "", value.strip())
         if not text:
-            raise ValueError(f"Harga tidak valid: {value!r}")
+            raise LocalizedValueError(
+                "sku.priceInvalid", f"Invalid price: {value!r}", value=repr(value)
+            )
         if "," in text and "." in text:
             if text.rfind(",") > text.rfind("."):
                 text = text.replace(".", "").replace(",", ".")
@@ -792,9 +844,13 @@ def _parse_price(value: object) -> float:
             text = text.replace(".", "")
         price = float(text)
     else:
-        raise TypeError(f"Harga tidak valid: {value!r}")
+        raise LocalizedTypeError(
+            "sku.priceInvalid", f"Invalid price: {value!r}", value=repr(value)
+        )
     if not math.isfinite(price) or price <= 0:
-        raise ValueError(f"Harga tidak valid: {value!r}")
+        raise LocalizedValueError(
+            "sku.priceInvalid", f"Invalid price: {value!r}", value=repr(value)
+        )
     return price
 
 
@@ -805,13 +861,21 @@ def _offer_price(offer: object) -> float | None:
     for key in ("price", "lowPrice"):
         if key in offer:
             if currency and str(currency).upper() != "IDR":
-                raise ValueError(f"Mata uang tidak didukung: {currency}")
+                raise LocalizedValueError(
+                    "sku.currencyUnsupported",
+                    f"Unsupported currency: {currency}",
+                    currency=str(currency),
+                )
             return _parse_price(offer[key])
     specification = offer.get("priceSpecification")
     if isinstance(specification, dict) and "price" in specification:
         spec_currency = specification.get("priceCurrency") or currency
         if spec_currency and str(spec_currency).upper() != "IDR":
-            raise ValueError(f"Mata uang tidak didukung: {spec_currency}")
+            raise LocalizedValueError(
+                "sku.currencyUnsupported",
+                f"Unsupported currency: {spec_currency}",
+                currency=str(spec_currency),
+            )
         return _parse_price(specification["price"])
     return None
 
@@ -840,23 +904,39 @@ def extract_jsonld_price(html: str) -> float:
                 price = _offer_price(offer)
                 if price is not None:
                     return price
-    raise ValueError("Harga JSON-LD Product/offers tidak ditemukan")
+    raise LocalizedValueError(
+        "sku.priceNotFound", "Product/offers JSON-LD price not found"
+    )
 
 
 def load_watchlist(watchlist_path: Path) -> list[dict[str, str]]:
     if not watchlist_path.is_file():
-        raise FileNotFoundError(f"Watchlist tidak ditemukan: {watchlist_path}")
+        raise LocalizedFileNotFoundError(
+            "sku.watchlistNotFound",
+            f"Watchlist not found: {watchlist_path}",
+            path=str(watchlist_path),
+        )
     try:
         raw = json.loads(watchlist_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
-        raise ValueError(f"Watchlist bukan JSON valid: {error}") from error
+        raise LocalizedValueError(
+            "sku.watchlistInvalidJson",
+            f"Watchlist is not valid JSON: {error}",
+            error=str(error),
+        ) from error
     if not isinstance(raw, list) or not raw or len(raw) > 100:
-        raise TypeError("Watchlist harus berupa array 1-100 entri")
+        raise LocalizedTypeError(
+            "sku.watchlistInvalid", "Watchlist must be an array of 1-100 entries"
+        )
     entries: list[dict[str, str]] = []
     seen_ids: set[str] = set()
     for index, item in enumerate(raw):
         if not isinstance(item, dict):
-            raise TypeError(f"Entri watchlist #{index + 1} harus berupa objek")
+            raise LocalizedTypeError(
+                "sku.watchlistEntryInvalid",
+                f"Watchlist entry #{index + 1} must be an object",
+                index=index + 1,
+            )
         series_id = item.get("series_id")
         title = item.get("title")
         unit = item.get("unit")
@@ -867,21 +947,35 @@ def load_watchlist(watchlist_path: Path) -> list[dict[str, str]]:
             or not isinstance(unit, str)
             or not isinstance(url, str)
         ):
-            raise TypeError(
-                f"Entri watchlist #{index + 1} wajib memiliki series_id, title, unit, url berupa string"
+            raise LocalizedTypeError(
+                "sku.watchlistEntryInvalid",
+                f"Watchlist entry #{index + 1} must have string series_id, title, unit, and url",
+                index=index + 1,
             )
         if not all(value.strip() for value in (series_id, title, unit, url)):
-            raise ValueError(
-                f"Entri watchlist #{index + 1} wajib memiliki series_id, title, unit, url"
+            raise LocalizedValueError(
+                "sku.watchlistEntryInvalid",
+                f"Watchlist entry #{index + 1} must include series_id, title, unit, and url",
+                index=index + 1,
             )
         if not series_id.startswith("c:sku:"):
-            raise ValueError("series_id watchlist harus diawali 'c:sku:'")
+            raise LocalizedValueError(
+                "sku.watchlistIdPrefix", "watchlist series_id must start with 'c:sku:'"
+            )
         if series_id in seen_ids:
-            raise ValueError(f"series_id duplikat di watchlist: {series_id}")
+            raise LocalizedValueError(
+                "sku.watchlistDuplicateId",
+                f"duplicate series_id in watchlist: {series_id}",
+                id=series_id,
+            )
         seen_ids.add(series_id)
         parsed = urlparse(url.strip())
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            raise ValueError(f"URL watchlist tidak valid: {url}")
+            raise LocalizedValueError(
+                "sku.watchlistUrlInvalid",
+                f"invalid watchlist URL: {url}",
+                url=url,
+            )
         category_value = item.get("category")
         category_raw = category_value if isinstance(category_value, str) else ""
         meta = _validate_series_meta(
@@ -919,7 +1013,9 @@ def ingest_sku(
     client = fetcher or RateLimitedFetcher(min_interval=2.0, retries=1)
     day = as_of or _today_utc()
     if day > _today_utc() + timedelta(days=1):
-        raise ValueError("Tanggal ingest SKU tidak boleh di masa depan")
+        raise LocalizedValueError(
+            "sku.futureDate", "SKU ingest date must not be in the future"
+        )
     updated_at = _now_iso()
     items: list[tuple[dict[str, str], list[tuple[date, float]], str]] = []
     errors: list[dict[str, str]] = []
@@ -1034,7 +1130,7 @@ def extract_pihps_temp_id(html: str) -> str:
         value = re.search(r'value=["\']([^"\']+)["\']', tag, re.IGNORECASE)
         if value:
             return value.group(1)
-    raise ValueError("temp_id PIHPS tidak ditemukan di halaman sumber")
+    raise ValueError("PIHPS temp_id not found on source page")
 
 
 def parse_pihps_chart(payload: bytes | str) -> list[tuple[date, float]]:
@@ -1046,10 +1142,10 @@ def parse_pihps_chart(payload: bytes | str) -> list[tuple[date, float]]:
     try:
         document = json.loads(text)
     except json.JSONDecodeError as error:
-        raise ValueError(f"respons PIHPS bukan JSON valid: {error}") from error
+        raise ValueError(f"PIHPS response is not valid JSON: {error}") from error
     rows = document.get("data") if isinstance(document, dict) else None
     if not isinstance(rows, list):
-        raise TypeError("respons PIHPS tidak memiliki array data")
+        raise TypeError("PIHPS response has no data array")
     points: dict[date, float] = {}
     for entry in rows:
         if not isinstance(entry, dict):
@@ -1070,7 +1166,7 @@ def parse_pihps_chart(payload: bytes | str) -> list[tuple[date, float]]:
             continue
         points[ts] = value
     if not points:
-        raise ValueError("PIHPS tidak mengembalikan observasi harga")
+        raise ValueError("PIHPS returned no price observations")
     return sorted(points.items(), key=lambda item: item[0])
 
 
@@ -1088,11 +1184,11 @@ def parse_pihps_ref(payload: bytes | str) -> dict[str, str]:
         document = json.loads(text)
     except json.JSONDecodeError as error:
         raise ValueError(
-            f"respons referensi PIHPS bukan JSON valid: {error}"
+            f"PIHPS reference response is not valid JSON: {error}"
         ) from error
     rows = document.get("data") if isinstance(document, dict) else None
     if not isinstance(rows, list):
-        raise TypeError("respons referensi PIHPS tidak memiliki array data")
+        raise TypeError("PIHPS reference response has no data array")
     mapping: dict[str, str] = {}
     for entry in rows:
         if not isinstance(entry, dict):
@@ -1107,7 +1203,7 @@ def parse_pihps_ref(payload: bytes | str) -> dict[str, str]:
         ):
             mapping[normalize_commodity_name(name)] = ref_id
     if not mapping:
-        raise ValueError("referensi komoditas PIHPS kosong")
+        raise ValueError("PIHPS commodity reference is empty")
     return mapping
 
 
@@ -1120,10 +1216,10 @@ def parse_pihps_grid(payload: bytes | str) -> list[tuple[date, float]]:
     try:
         document = json.loads(text)
     except json.JSONDecodeError as error:
-        raise ValueError(f"respons grid PIHPS bukan JSON valid: {error}") from error
+        raise ValueError(f"PIHPS grid response is not valid JSON: {error}") from error
     rows = document.get("data") if isinstance(document, dict) else None
     if not isinstance(rows, list):
-        raise TypeError("respons grid PIHPS tidak memiliki array data")
+        raise TypeError("PIHPS grid response has no data array")
     national = next(
         (
             entry
@@ -1241,8 +1337,11 @@ class PihpsClient:
                 last_error = error
                 if attempt < self.retries:
                     time.sleep(1.5 ** (attempt + 1))
-        raise RuntimeError(
-            f"Gagal mengambil data PIHPS {url}: {last_error}"
+        raise LocalizedRuntimeError(
+            "ingest.fetchFailed",
+            f"Failed to fetch PIHPS data {url}: {last_error}",
+            url=url,
+            error=str(last_error),
         ) from last_error
 
 
@@ -1270,10 +1369,14 @@ def ingest_pihps(
     refs = parse_pihps_ref(source_client.fetch_text(PIHPS_REF_URL))
     end = end_date or _today_utc()
     if end > _today_utc() + timedelta(days=1):
-        raise ValueError("Tanggal akhir PIHPS tidak boleh di masa depan")
+        raise LocalizedValueError(
+            "pihps.endInFuture", "PIHPS end date must not be in the future"
+        )
     start = start_date or date(2017, 1, 1)
     if start > end:
-        raise ValueError("Tanggal mulai PIHPS harus sebelum tanggal akhir")
+        raise LocalizedValueError(
+            "pihps.startAfterEnd", "PIHPS start date must be before the end date"
+        )
     updated_at = _now_iso()
     items: list[tuple[dict[str, str], list[tuple[date, float]], str]] = []
     details: list[dict[str, object]] = []
@@ -1284,7 +1387,7 @@ def ingest_pihps(
             failed.append(
                 {
                     "series_id": spec.series_id,
-                    "error": f"komoditas PIHPS tidak ditemukan: {spec.commodity.strip()}",
+                    "error": f"PIHPS commodity not found: {spec.commodity.strip()}",
                 }
             )
             continue
@@ -1297,7 +1400,7 @@ def ingest_pihps(
             failed.append(
                 {
                     "series_id": spec.series_id,
-                    "error": "PIHPS tidak mengembalikan observasi harga",
+                    "error": "PIHPS returned no price observations",
                 }
             )
             continue
@@ -1437,8 +1540,11 @@ class TrendsClient:
                     break
                 if attempt < self.retries:
                     time.sleep(2.0 ** (attempt + 1))
-        raise RuntimeError(
-            f"Gagal mengambil Google Trends {url}: {last_error}"
+        raise LocalizedRuntimeError(
+            "ingest.fetchFailed",
+            f"Failed to fetch Google Trends data {url}: {last_error}",
+            url=url,
+            error=str(last_error),
         ) from last_error
 
 
@@ -1448,7 +1554,7 @@ def parse_trends_json(payload: str) -> dict[str, Any]:
         text = text.split("\n", 1)[1] if "\n" in text else text[4:]
     document = json.loads(text)
     if not isinstance(document, dict):
-        raise TypeError("respons Google Trends bukan objek JSON")
+        raise TypeError("Google Trends response is not a JSON object")
     return document
 
 
@@ -1459,7 +1565,7 @@ def parse_trends_timeline(
     default = document.get("default")
     timeline = default.get("timelineData") if isinstance(default, dict) else None
     if not isinstance(timeline, list):
-        raise TypeError("respons Google Trends tidak memiliki timelineData")
+        raise TypeError("Google Trends response has no timelineData")
     buckets: dict[str, dict[date, list[float]]] = {keyword: {} for keyword in keywords}
     for entry in timeline:
         if not isinstance(entry, dict):
@@ -1529,7 +1635,7 @@ def fetch_trends_batch(
     explore = parse_trends_json(client.fetch_text(explore_url))
     widgets = explore.get("widgets")
     if not isinstance(widgets, list):
-        raise TypeError("respons explore Google Trends tidak memiliki widgets")
+        raise TypeError("Google Trends explore response has no widgets")
     timeseries = next(
         (
             widget
@@ -1539,7 +1645,7 @@ def fetch_trends_batch(
         None,
     )
     if timeseries is None:
-        raise ValueError("widget TIMESERIES Google Trends tidak ditemukan")
+        raise ValueError("Google Trends TIMESERIES widget not found")
     multiline_url = f"{TRENDS_MULTILINE_URL}?" + urlencode(
         {
             "hl": "id",
@@ -1564,10 +1670,14 @@ def ingest_trends(
     source_client = client or TrendsClient()
     end = end_date or _today_utc()
     if end > _today_utc() + timedelta(days=1):
-        raise ValueError("Tanggal akhir Google Trends tidak boleh di masa depan")
+        raise LocalizedValueError(
+            "trends.endInFuture", "Google Trends end date must not be in the future"
+        )
     start = start_date or date(2016, 1, 1)
     if start > end:
-        raise ValueError("Tanggal mulai harus sebelum tanggal akhir")
+        raise LocalizedValueError(
+            "trends.startAfterEnd", "Start date must be before the end date"
+        )
     timeframe = f"{start.isoformat()} {end.isoformat()}"
     updated_at = _now_iso()
     items: list[tuple[dict[str, str], list[tuple[date, float]], str]] = []
@@ -1607,7 +1717,7 @@ def ingest_trends(
                 failed.append(
                     {
                         "series_id": series_id,
-                        "error": "Google Trends tidak mengembalikan data untuk kata kunci ini",
+                        "error": "Google Trends returned no data for this keyword",
                     }
                 )
                 continue
@@ -1651,28 +1761,38 @@ BPS_API_BASE = "https://webapi.bps.go.id/v1/api"
 
 
 def parse_bps_monthly_inflation(payload: bytes | str, year: int) -> dict[date, float]:
-    text = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else payload
+    text = (
+        payload.decode("utf-8", errors="replace")
+        if isinstance(payload, bytes)
+        else payload
+    )
     try:
         document = json.loads(text)
     except json.JSONDecodeError as error:
-        raise ValueError(f"invalid BPS API JSON: {error}") from error
+        raise ValueError(f"Invalid BPS API JSON: {error}") from error
     if not isinstance(document, dict) or document.get("status") != "OK":
-        message = document.get("message") if isinstance(document, dict) else "unknown error"
+        message = (
+            document.get("message") if isinstance(document, dict) else "unknown error"
+        )
         raise RuntimeError(f"BPS API error: {message}")
     content = document.get("datacontent")
     if not isinstance(content, dict):
-        raise ValueError("BPS API response has no datacontent")
+        raise TypeError("BPS API response has no datacontent")
     th_id = year - 1900
     prefix = f"999910{th_id:03d}"
     rows: dict[date, float] = {}
     for key, raw in content.items():
         if not isinstance(key, str) or not key.startswith(prefix):
             continue
-        suffix = key[len(prefix):]
+        suffix = key[len(prefix) :]
         if not suffix.isdigit():
             continue
         month = int(suffix)
-        if not 1 <= month <= 12 or isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        if (
+            not 1 <= month <= 12
+            or isinstance(raw, bool)
+            or not isinstance(raw, (int, float))
+        ):
             continue
         value = float(raw)
         if math.isfinite(value):
@@ -1707,9 +1827,11 @@ def ingest_bps(
 ) -> dict[str, object]:
     key = (api_key or os.environ.get("BPS_API_KEY") or "").strip()
     if not key:
-        raise ValueError("BPS_API_KEY is not set")
+        raise LocalizedValueError(
+            "bps.keyMissing", "BPS API key is not set in Settings"
+        )
     if start_year < 2000 or start_year > _today_utc().year:
-        raise ValueError("invalid BPS start year")
+        raise LocalizedValueError("bps.startYearInvalid", "invalid BPS start year")
     client = fetcher or RateLimitedFetcher(min_interval=0.4, retries=2)
     monthly: dict[date, float] = {}
     year_end = _today_utc().year
@@ -1719,7 +1841,9 @@ def ingest_bps(
         payload = client.fetch(url)
         monthly.update(parse_bps_monthly_inflation(payload, year))
     if not monthly:
-        raise RuntimeError("BPS API returned no national inflation rows")
+        raise LocalizedRuntimeError(
+            "bps.noRows", "BPS API returned no national inflation rows"
+        )
     yoy = yoy_from_monthly_rates(monthly)
     updated_at = _now_iso()
     items: list[tuple[dict[str, str], list[tuple[date, float]], str]] = []
@@ -1773,7 +1897,7 @@ def _date_arg(value: str) -> date:
     try:
         return date.fromisoformat(value)
     except ValueError as error:
-        raise argparse.ArgumentTypeError(f"tanggal tidak valid: {value}") from error
+        raise argparse.ArgumentTypeError(f"invalid date: {value}") from error
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1888,7 +2012,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             summary = ingest_sku(args.db, args.watchlist, as_of=args.date)
     except CLI_ERRORS as error:
-        print(f"ingest failed: {error}", file=sys.stderr)
+        report_error("ingest", error)
         return 1
     print(json.dumps(summary, indent=2))
     if args.command in {"sku", "pihps", "trends", "financials"} and summary.get(

@@ -19,16 +19,25 @@ def test_bundled_seed_dashboard_imports_real_data(tmp_path: Path) -> None:
     assert seeded["forecasts"] > 500
     conn = duckdb.connect(str(db_path), read_only=True)
     try:
-        assert conn.execute("SELECT COUNT(*) FROM series").fetchone()[0] == seeded["series"]
-        assert conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0] == seeded["observations"]
-        assert conn.execute("SELECT COUNT(*) FROM forecasts").fetchone()[0] == seeded["forecasts"]
+        assert (
+            conn.execute("SELECT COUNT(*) FROM series").fetchone()[0]
+            == seeded["series"]
+        )
+        assert (
+            conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
+            == seeded["observations"]
+        )
+        assert (
+            conn.execute("SELECT COUNT(*) FROM forecasts").fetchone()[0]
+            == seeded["forecasts"]
+        )
         bps = conn.execute(
             "SELECT COUNT(*) FROM series WHERE id LIKE 'a:makro:%'"
         ).fetchone()[0]
         assert bps == 2
-        skus = conn.execute(
-            "SELECT COUNT(*) FROM series WHERE lens = 'C'"
-        ).fetchone()[0]
+        skus = conn.execute("SELECT COUNT(*) FROM series WHERE lens = 'C'").fetchone()[
+            0
+        ]
         assert skus == 12
         sample_count = conn.execute(
             "SELECT COUNT(*) FROM series WHERE source LIKE '%(sample)%' OR source LIKE '%(seed demo)%'"

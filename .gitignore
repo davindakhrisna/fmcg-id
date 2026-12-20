@@ -6,6 +6,7 @@ target/
 .wrangler/
 .dev.vars
 .cache/
+secrets.json
 .venv/
 __pycache__/
 *.pyc

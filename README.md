@@ -36,6 +36,8 @@
 2. Pasang seperti aplikasi biasa.
 3. Buka Open FMCG. Data resmi sudah terisi saat pertama dibuka dan otomatis diperbarui setiap aplikasi dibuka.
 
+Installer belum ditandatangani secara komersial. Jika Windows menampilkan peringatan SmartScreen, pilih **More info** > **Run anyway**. Jika macOS menolak membuka aplikasi, klik kanan aplikasi lalu pilih **Open**.
+
 Untuk pengembang yang menjalankan dari kode:
 
 ```bash
@@ -106,3 +108,7 @@ ChatGPT bisa membaca salinan data dan mengelola SKU Watchlist. Data utama di kom
 - [docs/FEATURE.md](docs/FEATURE.md): peta fitur
 - [DESIGN.md](DESIGN.md): aturan tampilan
 - [AGENTS.md](AGENTS.md): prinsip kontribusi
+
+## Lisensi
+
+Kode ini memakai [PolyForm Noncommercial 1.0.0](LICENSE). Bebas dipakai, dipelajari, diubah, dan dibagikan untuk tujuan non-komersial. Untuk penggunaan komersial, minta izin ke pemilik proyek.

@@ -2,6 +2,7 @@
 name = "open-fmcg-forecast"
 version = "0.1.0"
 description = "Local TimesFM 3.0 ONNX forecasting sidecar and seed tooling for Open FMCG"
+license = { text = "PolyForm-Noncommercial-1.0.0" }
 requires-python = ">=3.12,<3.14"
 dependencies = [
   "certifi>=2024",

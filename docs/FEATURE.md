@@ -51,7 +51,10 @@ Python sidecar (sidecar/, uv)
 | `desktop/src/lib/data.ts` | Bundle builder, series summary, sparkline, horizon event helper |
 | `desktop/src/lib/format.ts`, `cloud.ts` | Formatting, period math, cloud freshness state |
 | `desktop/src/lib/i18n.ts` | Indonesian/English copy, locale persistence, document title |
+| `desktop/src/lib/backend-error.ts`, `backend-messages.ts` | Structured backend error decoding and Indonesian/English localization |
 | `desktop/src-tauri/src/main.rs` | Tauri commands, DuckDB queries, process-group timeout, chunked push |
+| `desktop/src-tauri/src/errors.rs` | Structured error tokens shared by Tauri commands and sidecar failures |
+| `desktop/src-tauri/src/secrets.rs` | OS credential vault storage with Linux file fallback |
 | `desktop/src-tauri/src/cloudflare.rs` | Native Cloudflare setup: token validation, D1, Worker upload, secrets |
 | `desktop/src-tauri/src/maintenance.rs` | App update check, safe storage cleanup, and SKU watchlist management |
 | `desktop/src-tauri/tauri.conf.json` | Window config, strict CSP; release overrides in `tauri.release.conf.json` |
@@ -158,9 +161,9 @@ nix develop -c bash -c 'cd desktop && npx tauri build --debug --no-bundle'
 ## Tests
 
 - `worker/scripts/e2e.mjs`: chunked sync/validation/isolation/supersede, OAuth PKCE/resource/scope/revocation/family reuse, MCP tools/protocol/origin/body limits, CORS, login lockout.
-- `sidecar/tests/`: 76 pytest tests covering model integrity/real ONNX accuracy, forecast validation ordering, dates/trading days/short series, seed import/rollback/force, real TimesFM accuracy gate, snapshot compaction/preflight, ingestion (PIHPS, BPS, Google Trends, Yahoo, IDNFinancials, CSV, SKU), calendar, backup restore/rollback, DB retries, CLI, and design/branding/docs contract.
-- `desktop/src/lib/*.test.ts`: 53 vitest tests covering chart event bucketing, horizon events, period math, series summary, sparklines, cloud freshness states, analysis metrics (1Y change, volatility, margins, sorting), demand categories/themes/period growth, CSV escaping/export builders, export naming, settings/data page rendering, page width and runtime layout contracts, skeleton loading states, and custom Select behavior.
-- `desktop/src-tauri/src/main.rs`, `cloudflare.rs`, and `maintenance.rs` tests: 36 Rust tests covering DuckDB queries, payload contract, bundled seed validation, cloud compaction, timeout + descendant kill, single-flight guard, export filename validation/collision, script/subdomain validation, D1 SQL splitting, BPS key config, update version comparison, cleanup safety, SKU watchlist validation/seeding/reconciliation, data migration version checks, and Linux X11 fallback selection.
+- `sidecar/tests/`: 79 pytest tests covering model integrity/real ONNX accuracy, forecast validation ordering, dates/trading days/short series, seed import/rollback/force, real TimesFM accuracy gate, snapshot compaction/preflight, ingestion (PIHPS, BPS, Google Trends, Yahoo, IDNFinancials, CSV, SKU), calendar, backup restore/rollback, DB retries, CLI, structured error protocol, and design/branding/docs contract.
+- `desktop/src/lib/*.test.ts`: 58 vitest tests covering chart event bucketing, horizon events, period math, series summary, sparklines, cloud freshness states, analysis metrics (1Y change, volatility, margins, sorting), demand categories/themes/period growth, CSV escaping/export builders, export naming, settings/data page rendering, page width and runtime layout contracts, skeleton loading states, custom Select behavior, and structured backend error localization.
+- `desktop/src-tauri/src/main.rs`, `cloudflare.rs`, and `maintenance.rs` tests: 38 Rust tests covering DuckDB queries, payload contract, bundled seed validation, cloud compaction, timeout + descendant kill, single-flight guard, export filename validation/collision, script/subdomain validation, D1 SQL splitting, BPS key config, update version comparison, cleanup safety, SKU watchlist validation/seeding/reconciliation, data migration version checks, Linux X11 fallback selection, structured backend errors, and OS credential vault fallback.
 
 ## Not yet done / user-side
 

@@ -18,7 +18,7 @@ def test_connect_retries_lock_and_stops_sleeping_after_last_attempt(
     monkeypatch.setattr(db_module.duckdb, "connect", fake_connect)
     monkeypatch.setattr(db_module.time, "sleep", lambda seconds: sleeps.append(seconds))
 
-    with pytest.raises(RuntimeError, match="sedang dipakai"):
+    with pytest.raises(RuntimeError, match="in use"):
         db_module.connect(Path("x.duckdb"))
 
     assert len(attempts) == db_module.LOCK_RETRY_ATTEMPTS

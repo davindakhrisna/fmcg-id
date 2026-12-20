@@ -13,5 +13,6 @@ English documentation for developing, maintaining, and operating Open FMCG.
 - [Data sources and ingestion](DATA.md): source policy, supported datasets, provenance rules, and ingest commands.
 - [Design system](../DESIGN.md): visual tokens, layout rules, responsive behavior, and copy constraints.
 - [Agent guardrails](../AGENTS.md): repository contribution principles.
+- [License](../LICENSE): PolyForm Noncommercial 1.0.0, non-commercial source-available.
 
 The Indonesian user guide is in [README.md](../README.md).

@@ -18,6 +18,11 @@ from .config import (
     default_model_path,
     model_dir,
 )
+from .errors import (
+    LocalizedFileNotFoundError,
+    LocalizedRuntimeError,
+    LocalizedValueError,
+)
 
 CONTEXT_LENGTH = 128
 MAX_HORIZON = 64
@@ -71,34 +76,46 @@ def file_sha256(path: Path) -> str:
 
 def verify_model_file(path: Path, spec: ModelSpec) -> None:
     if not path.is_file():
-        raise FileNotFoundError(f"Model tidak ditemukan: {path}")
+        raise LocalizedFileNotFoundError(
+            "model.notFound", f"Model not found: {path}", path=str(path)
+        )
     size = path.stat().st_size
     if size != spec.size:
         message = (
-            f"Ukuran model {path} tidak sesuai ({size} != {spec.size}). "
-            "Hapus file lalu unduh ulang dengan `open-fmcg-fetch-model`."
+            f"Model file {path} has the wrong size ({size} != {spec.size}). "
+            "Delete the file and download it again with `open-fmcg-fetch-model`."
         )
-        raise ValueError(message)
+        raise LocalizedValueError(
+            "model.sizeMismatch",
+            message,
+            path=str(path),
+            size=size,
+            expected=spec.size,
+        )
     actual = file_sha256(path)
     if actual != spec.sha256:
         message = (
-            f"Checksum SHA-256 model {path} tidak cocok. "
-            "Hapus file lalu unduh ulang dengan `open-fmcg-fetch-model`."
+            f"SHA-256 checksum mismatch for model {path}. "
+            "Delete the file and download it again with `open-fmcg-fetch-model`."
         )
-        raise ValueError(message)
+        raise LocalizedValueError("model.checksumMismatch", message, path=str(path))
 
 
 class TimesFmOnnx:
     def __init__(self, model_path: Path, threads: int = 2) -> None:
         model_path = Path(model_path)
         if threads < 1:
-            raise ValueError("threads must be at least 1")
+            raise LocalizedValueError(
+                "model.threadsInvalid", "threads must be at least 1"
+            )
         if not model_path.is_file():
             message = (
                 f"TimesFM ONNX model not found at {model_path}. "
                 "Run `uv run --project sidecar open-fmcg-fetch-model` first or set OPEN_FMCG_ONNX_MODEL."
             )
-            raise FileNotFoundError(message)
+            raise LocalizedFileNotFoundError(
+                "model.notFound", message, path=str(model_path)
+            )
         spec = MODEL_SPECS.get(model_path.name)
         if spec is not None:
             verify_model_file(model_path, spec)
@@ -113,51 +130,83 @@ class TimesFmOnnx:
                 providers=["CPUExecutionProvider"],
             )
         except Exception as error:
-            message = f"Gagal memuat model ONNX {model_path}: {error}"
-            raise RuntimeError(message) from error
+            message = f"Failed to load ONNX model {model_path}: {error}"
+            raise LocalizedRuntimeError(
+                "model.loadFailed", message, path=str(model_path), error=str(error)
+            ) from error
         inputs = self._session.get_inputs()
         outputs = self._session.get_outputs()
         if len(inputs) != 1 or inputs[0].name != INPUT_NAME:
             names = [item.name for item in inputs]
-            message = f"Input ONNX tidak dikenali {names}; diharapkan '{INPUT_NAME}'"
-            raise RuntimeError(message)
+            message = f"Unrecognized ONNX inputs {names}; expected '{INPUT_NAME}'"
+            raise LocalizedRuntimeError(
+                "model.inputInvalid",
+                message,
+                names=", ".join(names),
+                expected=INPUT_NAME,
+            )
         if len(outputs) != 1 or outputs[0].name != OUTPUT_NAME:
             names = [item.name for item in outputs]
-            message = f"Output ONNX tidak dikenali {names}; diharapkan '{OUTPUT_NAME}'"
-            raise RuntimeError(message)
+            message = f"Unrecognized ONNX outputs {names}; expected '{OUTPUT_NAME}'"
+            raise LocalizedRuntimeError(
+                "model.outputInvalid",
+                message,
+                names=", ".join(names),
+                expected=OUTPUT_NAME,
+            )
         self.model_path = model_path
         self.model_name = f"timesfm-3.0-onnx:{model_path.name}"
 
     def forecast(self, values: Sequence[float], horizon: int) -> list[dict[str, float]]:
         if horizon < 1 or horizon > MAX_HORIZON:
-            raise ValueError(f"horizon must be between 1 and {MAX_HORIZON}")
+            raise LocalizedValueError(
+                "model.horizonInvalid",
+                f"horizon must be between 1 and {MAX_HORIZON}",
+                max=MAX_HORIZON,
+            )
         series = np.asarray(values, dtype=np.float32)
         if series.ndim != 1 or series.size == 0:
-            raise ValueError("values must be a non-empty 1D sequence")
+            raise LocalizedValueError(
+                "model.valuesInvalid", "values must be a non-empty 1D sequence"
+            )
         if series.size < CONTEXT_LENGTH:
             message = (
-                f"TimesFM ONNX membutuhkan minimal {CONTEXT_LENGTH} observasi, "
-                f"diterima {series.size}"
+                f"TimesFM ONNX requires at least {CONTEXT_LENGTH} observations, "
+                f"got {series.size}"
             )
-            raise ValueError(message)
+            raise LocalizedValueError(
+                "model.contextTooShort",
+                message,
+                min=CONTEXT_LENGTH,
+                count=series.size,
+            )
         if not np.all(np.isfinite(series)):
-            raise ValueError("values must be finite")
+            raise LocalizedValueError("model.valuesNonFinite", "values must be finite")
         context = series[-CONTEXT_LENGTH:].reshape(1, 1, CONTEXT_LENGTH)
         try:
             (raw,) = self._session.run(
                 [OUTPUT_NAME], {INPUT_NAME: context.astype(np.float32)}
             )
         except Exception as error:
-            message = f"Inferensi ONNX gagal: {error}"
-            raise RuntimeError(message) from error
+            message = f"ONNX inference failed: {error}"
+            raise LocalizedRuntimeError(
+                "model.inferenceFailed", message, error=str(error)
+            ) from error
         output = np.asarray(raw, dtype=np.float64)
         expected = (1, 1, MAX_HORIZON, len(QUANTILE_KEYS))
         if output.shape != expected:
-            message = f"Bentuk output ONNX {output.shape}, diharapkan {expected}"
-            raise RuntimeError(message)
+            message = f"ONNX output shape {output.shape}, expected {expected}"
+            raise LocalizedRuntimeError(
+                "model.outputShapeInvalid",
+                message,
+                shape=str(output.shape),
+                expected=str(expected),
+            )
         quantiles = np.sort(output[0, 0, :horizon, :], axis=-1)
         if not np.all(np.isfinite(quantiles)):
-            raise RuntimeError("Model ONNX menghasilkan nilai non-finite")
+            raise LocalizedRuntimeError(
+                "model.nonFiniteOutput", "ONNX model produced non-finite values"
+            )
         return [
             {key: float(value) for key, value in zip(QUANTILE_KEYS, row, strict=True)}
             for row in quantiles
@@ -181,7 +230,12 @@ def fetch_model(
     spec = MODEL_SPECS.get(filename)
     if spec is None:
         allowed = ", ".join(sorted(MODEL_SPECS))
-        raise ValueError(f"Model tidak dikenal: {filename}. Pilihan: {allowed}")
+        raise LocalizedValueError(
+            "model.unknownName",
+            f"Unknown model: {filename}. Allowed: {allowed}",
+            filename=filename,
+            allowed=allowed,
+        )
     target = _resolve_target(
         Path(model_path) if model_path is not None else None, filename
     )
@@ -225,7 +279,9 @@ def fetch_model(
                 continue
             raise
     assert last_error is not None
-    raise RuntimeError(
-        f"Unduhan model gagal setelah 3 percobaan: {last_error}. "
-        "Progres tersimpan di cache dan akan dilanjutkan saat dicoba lagi."
+    raise LocalizedRuntimeError(
+        "model.downloadFailed",
+        f"Model download failed after 3 attempts: {last_error}. "
+        "Progress is cached and will resume on the next try.",
+        error=str(last_error),
     ) from last_error

@@ -6,7 +6,6 @@ from urllib.error import HTTPError
 
 import duckdb
 import pytest
-
 from open_fmcg_forecast.ingest import (
     IDN_FINANCIAL_SOURCE,
     PIHPS_SPECS,
@@ -92,7 +91,7 @@ def test_rate_limited_fetcher_raises_after_retries() -> None:
     )
     with pytest.raises(RuntimeError, match="HTTP 503"):
         fetcher.fetch("https://example.com/x")
-    with pytest.raises(ValueError, match="URL tidak valid"):
+    with pytest.raises(ValueError, match="invalid URL"):
         fetcher.fetch("ftp://example.com/x")
 
 
@@ -119,9 +118,9 @@ def test_parse_yahoo_chart_filters_invalid_closes() -> None:
         (date(2024, 1, 1), 100.0),
         (date(2024, 1, 3), 102.5),
     ]
-    with pytest.raises(ValueError, match="tidak valid"):
+    with pytest.raises(ValueError, match="Invalid Yahoo"):
         parse_yahoo_chart(b'{"chart": {}}', "TEST")
-    with pytest.raises(ValueError, match="tidak mengembalikan"):
+    with pytest.raises(ValueError, match="returned no close data"):
         parse_yahoo_chart(_yahoo_payload([None, None, None]), "TEST")
 
 
@@ -174,7 +173,7 @@ def test_ingest_yahoo_upserts_and_fails_before_writing(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="no fixture"):
         ingest_yahoo(fresh, symbols=["IDR=X"], fetcher=FakeFetcher({}))
     assert not fresh.exists()
-    with pytest.raises(ValueError, match="tidak dikenal"):
+    with pytest.raises(ValueError, match="Unknown Yahoo"):
         ingest_yahoo(db_path, symbols=["NOPE"], fetcher=fetcher)
 
 
@@ -186,15 +185,15 @@ def test_parse_csv_points_validates_frequency_and_values(tmp_path: Path) -> None
     assert parse_csv_points("ts,value\n2026-03-01,2.4\n", "monthly") == [
         (date(2026, 3, 1), 2.4)
     ]
-    with pytest.raises(ValueError, match="tanggal 1"):
+    with pytest.raises(ValueError, match="day 1"):
         parse_csv_points("ts,value\n2026-03-31,2.4\n", "monthly")
-    with pytest.raises(ValueError, match="awal kuartal"):
+    with pytest.raises(ValueError, match="start a quarter"):
         parse_csv_points("ts,value\n2026-02-01,1\n", "quarterly")
-    with pytest.raises(ValueError, match="duplikat"):
+    with pytest.raises(ValueError, match="duplicate"):
         parse_csv_points("ts,value\n2026-01-01,1\n2026-01-01,2\n", "daily")
     with pytest.raises(ValueError, match="non-finite"):
         parse_csv_points("ts,value\n2026-01-01,nan\n", "daily")
-    with pytest.raises(ValueError, match="kolom ts"):
+    with pytest.raises(ValueError, match="contain ts and value"):
         parse_csv_points("date,value\n2026-01-01,1\n", "daily")
 
     csv_path = tmp_path / "macro.csv"
@@ -255,9 +254,9 @@ def test_price_and_jsonld_extraction() -> None:
     assert extract_jsonld_price(html) == 3500.0
 
     usd_html = html.replace('"IDR"', '"USD"')
-    with pytest.raises(ValueError, match="Mata uang"):
+    with pytest.raises(ValueError, match="Unsupported currency"):
         extract_jsonld_price(usd_html)
-    with pytest.raises(ValueError, match="tidak ditemukan"):
+    with pytest.raises(ValueError, match="not found"):
         extract_jsonld_price("<html><body>no price</body></html>")
 
 
@@ -350,7 +349,7 @@ def test_watchlist_and_sku_ingest_partial_success(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="duplikat"):
+    with pytest.raises(ValueError, match="duplicate"):
         load_watchlist(duplicate)
 
     bad_url = tmp_path / "bad.json"
@@ -367,7 +366,7 @@ def test_watchlist_and_sku_ingest_partial_success(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="URL"):
+    with pytest.raises(ValueError, match="invalid watchlist URL"):
         load_watchlist(bad_url)
 
 
@@ -537,13 +536,13 @@ def test_ingest_rejects_prefix_mismatch_metadata_and_future_dates(
         "source": "Test source",
         "category": "",
     }
-    with pytest.raises(ValueError, match="diawali"):
+    with pytest.raises(ValueError, match="must start with"):
         ingest_csv(**{**common, "lens": "B"})
-    with pytest.raises(ValueError, match="terlalu panjang"):
+    with pytest.raises(ValueError, match="too long"):
         ingest_csv(**{**common, "title": "x" * 201})
-    with pytest.raises(ValueError, match="tidak boleh kosong"):
+    with pytest.raises(ValueError, match="must not be empty"):
         ingest_csv(**{**common, "unit": ""})
-    with pytest.raises(ValueError, match="sudah ada"):
+    with pytest.raises(ValueError, match="already exists"):
         ingest_csv(
             **{
                 **common,
@@ -555,7 +554,7 @@ def test_ingest_rejects_prefix_mismatch_metadata_and_future_dates(
 
     future_csv = tmp_path / "future.csv"
     future_csv.write_text("ts,value\n2099-01-01,10\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="masa depan"):
+    with pytest.raises(ValueError, match="future"):
         ingest_csv(**{**common, "csv_path": future_csv})
 
 
@@ -943,9 +942,9 @@ def test_parse_idn_financials_converts_million_idr_to_billion() -> None:
 
 def test_parse_idn_financials_rejects_unknown_units_and_missing_table() -> None:
     html = _financial_html([("Q1 - 2026", "1.000", "100")], unit="Other")
-    with pytest.raises(ValueError, match="tidak didukung"):
+    with pytest.raises(ValueError, match="unsupported"):
         parse_idn_financials(html)
-    with pytest.raises(ValueError, match="tidak ditemukan"):
+    with pytest.raises(ValueError, match="not found"):
         parse_idn_financials("<html></html>")
 
 

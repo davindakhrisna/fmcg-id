@@ -34,7 +34,7 @@ def test_model_requires_existing_file(tmp_path: Path) -> None:
 def test_model_rejects_corrupt_pinned_filename(tmp_path: Path) -> None:
     fake = tmp_path / DEFAULT_MODEL_FILENAME
     fake.write_bytes(b"not-the-real-model")
-    with pytest.raises(ValueError, match="Ukuran|Checksum"):
+    with pytest.raises(ValueError, match="wrong size|checksum mismatch"):
         TimesFmOnnx(fake)
 
 
@@ -50,9 +50,9 @@ def test_verify_model_file_detects_size_and_checksum_mismatch(tmp_path: Path) ->
     )
     verify_model_file(path, spec)
 
-    with pytest.raises(ValueError, match="Ukuran"):
+    with pytest.raises(ValueError, match="wrong size"):
         verify_model_file(path, ModelSpec("model.onnx", "rev", spec.sha256, 999))
-    with pytest.raises(ValueError, match="Checksum"):
+    with pytest.raises(ValueError, match="checksum mismatch"):
         verify_model_file(path, ModelSpec("model.onnx", "rev", "0" * 64, len(content)))
 
 
@@ -76,14 +76,14 @@ def test_resolve_target_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
 
 
 def test_fetch_model_rejects_unknown_filename(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="tidak dikenal"):
+    with pytest.raises(ValueError, match="Unknown model"):
         fetch_model(tmp_path, "unknown.onnx")
 
 
 def test_fetch_model_rejects_corrupt_existing_file(tmp_path: Path) -> None:
     target = tmp_path / DEFAULT_MODEL_FILENAME
     target.write_bytes(b"corrupt")
-    with pytest.raises(ValueError, match="Ukuran"):
+    with pytest.raises(ValueError, match="wrong size"):
         fetch_model(tmp_path)
 
 
@@ -125,7 +125,7 @@ def test_fetch_model_downloads_verifies_and_moves_into_place(
 )
 def test_real_onnx_model_forecast(tmp_path: Path) -> None:
     model = TimesFmOnnx(default_model_path(), threads=2)
-    with pytest.raises(ValueError, match="minimal 128"):
+    with pytest.raises(ValueError, match="at least 128"):
         model.forecast([100.0] * 127, 5)
     with pytest.raises(ValueError):
         model.forecast([100.0] * 128, 0)

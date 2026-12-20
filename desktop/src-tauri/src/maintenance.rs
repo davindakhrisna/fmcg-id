@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 use ureq::Agent;
 
 use super::{
-    config_path, db_path, load_config, model_path, repo_root, run_with_timeout, sidecar_command,
-    sync_token, sync_url, utc_now_iso,
+    config_path, db_path, errors, load_config, model_path, repo_root, run_with_timeout,
+    sidecar_command, sync_token, sync_url, utc_now_iso,
 };
 
 const UPDATE_RELEASES_URL: &str =
@@ -71,12 +71,10 @@ fn asset_matches_platform(name: &str, platform: &str) -> bool {
             lower.contains("windows") && (lower.ends_with(".exe") || lower.ends_with(".msi"))
         }
         "macos" => {
-            lower.contains("macos")
-                && (lower.ends_with(".dmg") || lower.ends_with(".app.tar.gz"))
+            lower.contains("macos") && (lower.ends_with(".dmg") || lower.ends_with(".app.tar.gz"))
         }
         "linux" => {
-            lower.contains("linux")
-                && (lower.ends_with(".appimage") || lower.ends_with(".deb"))
+            lower.contains("linux") && (lower.ends_with(".appimage") || lower.ends_with(".deb"))
         }
         _ => false,
     }
@@ -92,9 +90,17 @@ fn current_platform() -> &'static str {
     }
 }
 
-fn select_update(releases: &[Value], current_version: &str, platform: &str) -> Result<Value, String> {
-    let current = parse_semver(current_version)
-        .ok_or_else(|| format!("invalid app version: {current_version}"))?;
+fn select_update(
+    releases: &[Value],
+    current_version: &str,
+    platform: &str,
+) -> Result<Value, String> {
+    let current = parse_semver(current_version).ok_or_else(|| {
+        errors::error_with(
+            "update.invalidVersion",
+            json!({ "version": current_version }),
+        )
+    })?;
     let mut latest: Option<(String, (u64, u64, u64), &Value)> = None;
     for release in releases {
         if release.get("draft").and_then(Value::as_bool) == Some(true) {
@@ -115,7 +121,7 @@ fn select_update(releases: &[Value], current_version: &str, platform: &str) -> R
         }
     }
     let Some((version, parsed, release)) = latest else {
-        return Err("no GitHub release found".to_string());
+        return Err(errors::error("update.none"));
     };
     let mut download_url = None;
     let mut download_name = None;
@@ -164,12 +170,17 @@ pub(crate) fn check_app_update(app: tauri::AppHandle) -> Result<Value, String> {
         .set("User-Agent", "open-fmcg-update-check")
         .set("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|error| format!("failed to check latest release: {error}"))?;
-    let releases = response
-        .into_json::<Value>()
-        .map_err(|error| format!("invalid GitHub release response: {error}"))?;
+        .map_err(|error| {
+            errors::error_with("update.fetchFailed", json!({ "error": error.to_string() }))
+        })?;
+    let releases = response.into_json::<Value>().map_err(|error| {
+        errors::error_with(
+            "update.invalidResponse",
+            json!({ "error": error.to_string() }),
+        )
+    })?;
     let Some(items) = releases.as_array() else {
-        return Err("GitHub release response is not an array".to_string());
+        return Err(errors::error("update.notArray"));
     };
     select_update(items, &current, current_platform())
 }
@@ -194,14 +205,32 @@ fn read_sku_sync_ids(path: &Path) -> Option<HashSet<String>> {
 
 fn write_sku_sync_ids(path: &Path, ids: &[String]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("failed to create watchlist sync directory: {error}"))?;
+        fs::create_dir_all(parent).map_err(|error| {
+            errors::error_with(
+                "watchlist.syncDirFailed",
+                json!({ "error": error.to_string() }),
+            )
+        })?;
     }
-    let text = serde_json::to_string(ids)
-        .map_err(|error| format!("failed to serialize watchlist sync baseline: {error}"))?;
+    let text = serde_json::to_string(ids).map_err(|error| {
+        errors::error_with(
+            "watchlist.syncSerializeFailed",
+            json!({ "error": error.to_string() }),
+        )
+    })?;
     let temp = path.with_extension("json.tmp");
-    fs::write(&temp, text).map_err(|error| format!("failed to write watchlist sync baseline: {error}"))?;
-    fs::rename(&temp, path).map_err(|error| format!("failed to save watchlist sync baseline: {error}"))
+    fs::write(&temp, text).map_err(|error| {
+        errors::error_with(
+            "watchlist.syncWriteFailed",
+            json!({ "error": error.to_string() }),
+        )
+    })?;
+    fs::rename(&temp, path).map_err(|error| {
+        errors::error_with(
+            "watchlist.syncSaveFailed",
+            json!({ "error": error.to_string() }),
+        )
+    })
 }
 
 fn reconcile_sku_items(
@@ -221,7 +250,8 @@ fn reconcile_sku_items(
         .cloned()
         .collect();
     for item in remote {
-        let is_remote_addition = baseline.is_none_or(|known| !known.contains(item.series_id.as_str()));
+        let is_remote_addition =
+            baseline.is_none_or(|known| !known.contains(item.series_id.as_str()));
         if !is_remote_addition {
             continue;
         }
@@ -267,43 +297,59 @@ fn validate_sku_item(item: &SkuWatchlistItem) -> Result<(), String> {
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || c == '/')
     {
-        return Err(format!("invalid SKU series_id: {}", item.series_id));
+        return Err(errors::error_with(
+            "sku.invalidId",
+            json!({ "id": item.series_id }),
+        ));
     }
     let title = item.title.trim();
     if title.is_empty() || title.len() > 160 || title.chars().any(char::is_control) {
-        return Err("SKU name is required and must be at most 160 characters".to_string());
+        return Err(errors::error("sku.nameInvalid"));
     }
     let url = item.url.trim();
     let parsed = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))
-        .ok_or_else(|| "SKU URL must start with http:// or https://".to_string())?;
+        .ok_or_else(|| errors::error("sku.urlScheme"))?;
     if parsed.is_empty()
         || url.len() > 1000
         || url.chars().any(|c| c.is_control() || c.is_whitespace())
     {
-        return Err("invalid SKU URL".to_string());
+        return Err(errors::error("sku.urlInvalid"));
     }
     if !SKU_UNITS.contains(&item.unit.as_str()) {
-        return Err(format!("unsupported SKU unit: {}", item.unit));
+        return Err(errors::error_with(
+            "sku.unitUnsupported",
+            json!({ "unit": item.unit }),
+        ));
     }
     if !SKU_CATEGORIES.contains(&item.category.as_str()) {
-        return Err(format!("unsupported SKU category: {}", item.category));
+        return Err(errors::error_with(
+            "sku.categoryUnsupported",
+            json!({ "category": item.category }),
+        ));
     }
     Ok(())
 }
 
 fn parse_watchlist_text(text: &str) -> Result<Vec<SkuWatchlistItem>, String> {
-    let items: Vec<SkuWatchlistItem> =
-        serde_json::from_str(text).map_err(|error| format!("invalid SKU watchlist format: {error}"))?;
+    let items: Vec<SkuWatchlistItem> = serde_json::from_str(text).map_err(|error| {
+        errors::error_with("sku.invalidFormat", json!({ "error": error.to_string() }))
+    })?;
     if items.len() > MAX_WATCHLIST_ITEMS {
-        return Err(format!("SKU watchlist allows at most {MAX_WATCHLIST_ITEMS} entries"));
+        return Err(errors::error_with(
+            "sku.tooMany",
+            json!({ "max": MAX_WATCHLIST_ITEMS }),
+        ));
     }
     let mut seen = HashSet::new();
     for item in &items {
         validate_sku_item(item)?;
         if !seen.insert(item.series_id.clone()) {
-            return Err(format!("duplicate series_id in watchlist: {}", item.series_id));
+            return Err(errors::error_with(
+                "sku.duplicateId",
+                json!({ "id": item.series_id }),
+            ));
         }
     }
     Ok(items)
@@ -311,19 +357,25 @@ fn parse_watchlist_text(text: &str) -> Result<Vec<SkuWatchlistItem>, String> {
 
 fn write_sku_watchlist(path: &Path, items: &[SkuWatchlistItem]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("failed to create watchlist directory: {error}"))?;
+        fs::create_dir_all(parent).map_err(|error| {
+            errors::error_with("sku.dirFailed", json!({ "error": error.to_string() }))
+        })?;
     }
-    let text = serde_json::to_string_pretty(items)
-        .map_err(|error| format!("failed to serialize watchlist: {error}"))?;
+    let text = serde_json::to_string_pretty(items).map_err(|error| {
+        errors::error_with("sku.serializeFailed", json!({ "error": error.to_string() }))
+    })?;
     let temp = path.with_extension("json.tmp");
-    fs::write(&temp, text).map_err(|error| format!("failed to write watchlist: {error}"))?;
+    fs::write(&temp, text).map_err(|error| {
+        errors::error_with("sku.writeFailed", json!({ "error": error.to_string() }))
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(0o600));
     }
-    fs::rename(&temp, path).map_err(|error| format!("failed to save watchlist: {error}"))
+    fs::rename(&temp, path).map_err(|error| {
+        errors::error_with("sku.saveFailed", json!({ "error": error.to_string() }))
+    })
 }
 
 fn ensure_sku_watchlist() -> Result<(PathBuf, Vec<SkuWatchlistItem>), String> {
@@ -333,8 +385,12 @@ fn ensure_sku_watchlist() -> Result<(PathBuf, Vec<SkuWatchlistItem>), String> {
         write_sku_watchlist(&path, &defaults)?;
         return Ok((path, defaults));
     }
-    let text = fs::read_to_string(&path)
-        .map_err(|error| format!("failed to read watchlist {}: {error}", path.display()))?;
+    let text = fs::read_to_string(&path).map_err(|error| {
+        errors::error_with(
+            "sku.readFailed",
+            json!({ "path": path.display().to_string(), "error": error.to_string() }),
+        )
+    })?;
     let items = parse_watchlist_text(&text)?;
     Ok((path, items))
 }
@@ -361,7 +417,10 @@ pub(crate) fn add_sku_watchlist_item(
 ) -> Result<Value, String> {
     let (path, mut items) = ensure_sku_watchlist()?;
     if items.len() >= MAX_WATCHLIST_ITEMS {
-        return Err(format!("SKU watchlist allows at most {MAX_WATCHLIST_ITEMS} entries"));
+        return Err(errors::error_with(
+            "sku.tooMany",
+            json!({ "max": MAX_WATCHLIST_ITEMS }),
+        ));
     }
     let title = title.trim().to_string();
     let url = url.trim().to_string();
@@ -381,7 +440,7 @@ pub(crate) fn add_sku_watchlist_item(
     };
     validate_sku_item(&item)?;
     if items.iter().any(|existing| existing.url == item.url) {
-        return Err("product URL already exists in watchlist".to_string());
+        return Err(errors::error("sku.duplicateUrl"));
     }
     items.push(item.clone());
     write_sku_watchlist(&path, &items)?;
@@ -398,7 +457,7 @@ pub(crate) fn remove_sku_watchlist_item(series_id: String) -> Result<Value, Stri
     let before = items.len();
     items.retain(|item| item.series_id != series_id);
     if items.len() == before {
-        return Err("SKU not found in watchlist".to_string());
+        return Err(errors::error("sku.notFound"));
     }
     write_sku_watchlist(&path, &items)?;
     Ok(watchlist_payload(&path, &items))
@@ -431,13 +490,17 @@ pub(crate) async fn ingest_sku_watchlist() -> Result<Value, String> {
         }
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("SKU ingest failed: {}", stderr.trim()));
+            return Err(errors::sidecar_failure("ingest sku", &stderr));
         }
-        serde_json::from_slice::<Value>(&output.stdout)
-            .map_err(|error| format!("invalid SKU ingest output: {error}"))
+        serde_json::from_slice::<Value>(&output.stdout).map_err(|error| {
+            errors::error_with(
+                "sku.ingestInvalidOutput",
+                json!({ "error": error.to_string() }),
+            )
+        })
     })
     .await
-    .map_err(|error| format!("task SKU ingest failed: {error}"))?
+    .map_err(|error| errors::error_with("task.skuIngest", json!({ "error": error.to_string() })))?
 }
 
 fn collect_files(dir: &Path, predicate: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
@@ -480,7 +543,10 @@ fn snapshot_files() -> Vec<PathBuf> {
     let mut files = Vec::new();
     for path in [
         cache_dir().join("cloud-snapshot.json"),
-        repo_root().join("desktop").join("public").join("dashboard.json"),
+        repo_root()
+            .join("desktop")
+            .join("public")
+            .join("dashboard.json"),
     ] {
         if path.is_file() {
             files.push(path);
@@ -497,8 +563,14 @@ fn log_files() -> Vec<PathBuf> {
 
 fn temp_files() -> Vec<PathBuf> {
     collect_files(&cache_dir(), &|path| {
-        let name = path.file_name().and_then(|value| value.to_str()).unwrap_or("");
-        let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("");
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("");
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("");
         name.ends_with(".tmp")
             || extension == "part"
             || extension == "download"
@@ -522,7 +594,10 @@ fn corrupt_database_files() -> Vec<PathBuf> {
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| {
-            let name = path.file_name().and_then(|value| value.to_str()).unwrap_or("");
+            let name = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("");
             path.is_file()
                 && name.starts_with(&prefix)
                 && path.extension().is_some_and(|ext| ext == "duckdb")
@@ -550,7 +625,11 @@ fn item_summary(id: &str, files: Vec<PathBuf>) -> Value {
 #[tauri::command]
 pub(crate) fn get_storage_usage(_app: tauri::AppHandle) -> Result<Value, String> {
     let db = db_path();
-    let db_files: Vec<PathBuf> = if db.is_file() { vec![db.clone()] } else { Vec::new() };
+    let db_files: Vec<PathBuf> = if db.is_file() {
+        vec![db.clone()]
+    } else {
+        Vec::new()
+    };
     let items = vec![
         item_summary("database", db_files),
         item_summary("model", model_files()),
@@ -578,7 +657,9 @@ fn remove_files(files: &[PathBuf]) -> (u64, usize) {
     let mut freed = 0;
     let mut removed = 0;
     for path in files {
-        let size = fs::symlink_metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        let size = fs::symlink_metadata(path)
+            .map(|meta| meta.len())
+            .unwrap_or(0);
         if fs::remove_file(path).is_ok() {
             freed += size;
             removed += 1;
@@ -590,7 +671,7 @@ fn remove_files(files: &[PathBuf]) -> (u64, usize) {
 #[tauri::command]
 pub(crate) fn clean_storage(targets: Vec<String>) -> Result<Value, String> {
     if targets.is_empty() {
-        return Err("select at least one cleanup target".to_string());
+        return Err(errors::error("storage.selectTarget"));
     }
     let allowed = [
         "logs",
@@ -602,7 +683,10 @@ pub(crate) fn clean_storage(targets: Vec<String>) -> Result<Value, String> {
     ];
     let unique: HashSet<&str> = targets.iter().map(String::as_str).collect();
     if let Some(invalid) = unique.iter().find(|target| !allowed.contains(target)) {
-        return Err(format!("unknown cleanup target: {invalid}"));
+        return Err(errors::error_with(
+            "storage.unknownTarget",
+            json!({ "target": invalid }),
+        ));
     }
     let mut freed_bytes = 0u64;
     let mut removed_files = 0usize;
@@ -626,10 +710,18 @@ pub(crate) fn clean_storage(targets: Vec<String>) -> Result<Value, String> {
         let path = db_path();
         if path.is_file() {
             let before = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-            let conn = duckdb::Connection::open(&path)
-                .map_err(|error| format!("failed to open DuckDB for VACUUM: {error}"))?;
-            conn.execute_batch("VACUUM;")
-                .map_err(|error| format!("VACUUM failed: {error}"))?;
+            let conn = duckdb::Connection::open(&path).map_err(|error| {
+                errors::error_with(
+                    "storage.vacuumOpenFailed",
+                    json!({ "error": error.to_string() }),
+                )
+            })?;
+            conn.execute_batch("VACUUM;").map_err(|error| {
+                errors::error_with(
+                    "storage.vacuumFailed",
+                    json!({ "error": error.to_string() }),
+                )
+            })?;
             let after = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(before);
             vacuum_freed = before.saturating_sub(after);
             freed_bytes += vacuum_freed;
@@ -655,14 +747,14 @@ fn data_ingest_args(task: &str) -> Result<Vec<&'static str>, String> {
         "yahoo" => Ok(vec!["yahoo", "--range", "10y"]),
         "financials" => Ok(vec!["financials"]),
         "bps" => Ok(vec!["bps"]),
-        _ => Err(format!("unsupported data task: {task}")),
+        _ => Err(errors::error_with(
+            "ingest.unknownTask",
+            json!({ "task": task }),
+        )),
     }
 }
 
-fn parse_ingest_output(
-    output: std::process::Output,
-    label: &str,
-) -> Result<Value, String> {
+fn parse_ingest_output(output: std::process::Output, label: &str) -> Result<Value, String> {
     if let Ok(summary) = serde_json::from_slice::<Value>(&output.stdout) {
         if output.status.success() || summary.get("failed").is_some() {
             return Ok(summary);
@@ -670,10 +762,14 @@ fn parse_ingest_output(
     }
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("{label} failed: {}", stderr.trim()));
+        return Err(errors::sidecar_failure(label, &stderr));
     }
-    serde_json::from_slice::<Value>(&output.stdout)
-        .map_err(|error| format!("invalid {label} output: {error}"))
+    serde_json::from_slice::<Value>(&output.stdout).map_err(|error| {
+        errors::error_with(
+            "ingest.invalidOutput",
+            json!({ "label": label, "error": error.to_string() }),
+        )
+    })
 }
 
 #[tauri::command]
@@ -688,7 +784,7 @@ pub(crate) async fn run_data_ingest(task: String) -> Result<Value, String> {
             let key = load_config()
                 .bps_api_key
                 .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| "BPS API key is not set in Settings".to_string())?;
+                .ok_or_else(|| errors::error("bps.keyMissing"))?;
             command.env("BPS_API_KEY", key);
         }
         command.arg("--db").arg(db_path());
@@ -696,7 +792,7 @@ pub(crate) async fn run_data_ingest(task: String) -> Result<Value, String> {
         parse_ingest_output(output, &format!("ingest {task}"))
     })
     .await
-    .map_err(|error| format!("data ingest task failed: {error}"))?
+    .map_err(|error| errors::error_with("task.dataIngest", json!({ "error": error.to_string() })))?
 }
 
 #[derive(Debug, Deserialize)]
@@ -720,19 +816,19 @@ fn validate_csv_import(input: &CsvImportInput) -> Result<(), String> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '-'))
     {
-        return Err("invalid CSV series_id".to_string());
+        return Err(errors::error("csv.seriesIdInvalid"));
     }
     if !["A", "B", "C"].contains(&input.lens.as_str()) {
-        return Err("lens must be A, B, or C".to_string());
+        return Err(errors::error("csv.lensInvalid"));
     }
     if !series_id.starts_with(&format!("{}:", input.lens.to_ascii_lowercase())) {
-        return Err("series_id prefix does not match lens".to_string());
+        return Err(errors::error("csv.prefixMismatch"));
     }
     if !["daily", "monthly", "quarterly"].contains(&input.frequency.as_str()) {
-        return Err("frequency must be daily, monthly, or quarterly".to_string());
+        return Err(errors::error("csv.frequencyInvalid"));
     }
     if !["calendar", "trading"].contains(&input.calendar.as_str()) {
-        return Err("calendar must be calendar or trading".to_string());
+        return Err(errors::error("csv.calendarInvalid"));
     }
     for (label, value, max) in [
         ("title", input.title.as_str(), 200usize),
@@ -741,14 +837,17 @@ fn validate_csv_import(input: &CsvImportInput) -> Result<(), String> {
         ("category", input.category.as_str(), 200),
     ] {
         if value.trim().is_empty() || value.len() > max || value.chars().any(char::is_control) {
-            return Err(format!("invalid CSV {label}"));
+            return Err(errors::error_with(
+                "csv.fieldInvalid",
+                json!({ "field": label }),
+            ));
         }
     }
     if input.content.trim().is_empty() {
-        return Err("CSV file is empty".to_string());
+        return Err(errors::error("csv.empty"));
     }
     if input.content.len() > MAX_CSV_BYTES {
-        return Err("CSV file is larger than 25 MB".to_string());
+        return Err(errors::error("csv.tooLarge"));
     }
     Ok(())
 }
@@ -758,15 +857,17 @@ pub(crate) async fn import_csv_data(request: CsvImportInput) -> Result<Value, St
     tauri::async_runtime::spawn_blocking(move || {
         validate_csv_import(&request)?;
         let dir = cache_dir();
-        fs::create_dir_all(&dir)
-            .map_err(|error| format!("failed to prepare import folder: {error}"))?;
+        fs::create_dir_all(&dir).map_err(|error| {
+            errors::error_with("csv.prepareFailed", json!({ "error": error.to_string() }))
+        })?;
         let path = dir.join(format!(
             "csv-import-{}-{}.csv",
             std::process::id(),
             Utc::now().timestamp_millis()
         ));
-        fs::write(&path, request.content.as_bytes())
-            .map_err(|error| format!("failed to write temporary CSV: {error}"))?;
+        fs::write(&path, request.content.as_bytes()).map_err(|error| {
+            errors::error_with("csv.writeFailed", json!({ "error": error.to_string() }))
+        })?;
         let mut command = sidecar_command("ingest");
         command
             .arg("csv")
@@ -796,7 +897,7 @@ pub(crate) async fn import_csv_data(request: CsvImportInput) -> Result<Value, St
         parse_ingest_output(output, "CSV import")
     })
     .await
-    .map_err(|error| format!("CSV import task failed: {error}"))?
+    .map_err(|error| errors::error_with("task.csvImport", json!({ "error": error.to_string() })))?
 }
 
 pub(crate) fn sku_watchlist_snapshot_items() -> Vec<SkuWatchlistItem> {
@@ -829,11 +930,19 @@ fn merge_remote_sku_items(remote: Vec<SkuWatchlistItem>) -> Result<(usize, usize
     let merged = reconcile_sku_items(&items, &remote, baseline.as_ref());
     let added = merged
         .iter()
-        .filter(|item| !items.iter().any(|existing| existing.series_id == item.series_id))
+        .filter(|item| {
+            !items
+                .iter()
+                .any(|existing| existing.series_id == item.series_id)
+        })
         .count();
     let removed = items
         .iter()
-        .filter(|item| !merged.iter().any(|existing| existing.series_id == item.series_id))
+        .filter(|item| {
+            !merged
+                .iter()
+                .any(|existing| existing.series_id == item.series_id)
+        })
         .count();
     if added > 0 || removed > 0 {
         write_sku_watchlist(&path, &merged)?;
@@ -853,10 +962,18 @@ pub(crate) fn pull_remote_sku_watchlist() -> Result<Value, String> {
         .set("Authorization", &format!("Bearer {token}"))
         .set("Accept", "application/json")
         .call()
-        .map_err(|error| format!("failed to fetch remote SKU watchlist: {error}"))?;
-    let payload = response
-        .into_json::<Value>()
-        .map_err(|error| format!("invalid remote SKU watchlist response: {error}"))?;
+        .map_err(|error| {
+            errors::error_with(
+                "sku.remoteFetchFailed",
+                json!({ "error": error.to_string() }),
+            )
+        })?;
+    let payload = response.into_json::<Value>().map_err(|error| {
+        errors::error_with(
+            "sku.remoteInvalidResponse",
+            json!({ "error": error.to_string() }),
+        )
+    })?;
     let raw_items = payload
         .get("items")
         .and_then(Value::as_array)
@@ -926,12 +1043,18 @@ mod tests {
             "open-fmcg-0.0.7-linux-x86_64.AppImage",
             "linux"
         ));
-        assert!(!asset_matches_platform("open-fmcg-0.0.7-windows-x86_64.exe", "linux"));
+        assert!(!asset_matches_platform(
+            "open-fmcg-0.0.7-windows-x86_64.exe",
+            "linux"
+        ));
     }
 
     #[test]
     fn sku_slug_and_validation_enforce_watchlist_rules() {
-        assert_eq!(slugify_sku_title("Indomie Goreng 85g!"), "indomie-goreng-85g");
+        assert_eq!(
+            slugify_sku_title("Indomie Goreng 85g!"),
+            "indomie-goreng-85g"
+        );
         assert_eq!(slugify_sku_title("!!!"), "sku");
         let valid = SkuWatchlistItem {
             series_id: "c:sku:indomie-goreng-85g".to_string(),
@@ -965,10 +1088,15 @@ mod tests {
         let b = item("b");
         let c = item("c");
         let local = vec![a.clone(), b.clone()];
-        let baseline: HashSet<String> = [a.series_id.clone(), b.series_id.clone()].into_iter().collect();
+        let baseline: HashSet<String> = [a.series_id.clone(), b.series_id.clone()]
+            .into_iter()
+            .collect();
         let remote = vec![a.clone(), c.clone()];
         let merged = reconcile_sku_items(&local, &remote, Some(&baseline));
-        let ids: Vec<&str> = merged.iter().map(|entry| entry.series_id.as_str()).collect();
+        let ids: Vec<&str> = merged
+            .iter()
+            .map(|entry| entry.series_id.as_str())
+            .collect();
         assert_eq!(ids, vec!["c:sku:a", "c:sku:c"]);
         let union = reconcile_sku_items(&local, &remote, None);
         assert_eq!(union.len(), 3);
@@ -1003,7 +1131,10 @@ mod tests {
     #[test]
     fn data_ingest_task_args_and_csv_validation_are_checked() {
         assert_eq!(data_ingest_args("pihps").unwrap(), vec!["pihps"]);
-        assert_eq!(data_ingest_args("yahoo").unwrap(), vec!["yahoo", "--range", "10y"]);
+        assert_eq!(
+            data_ingest_args("yahoo").unwrap(),
+            vec!["yahoo", "--range", "10y"]
+        );
         assert_eq!(data_ingest_args("bps").unwrap(), vec!["bps"]);
         assert!(data_ingest_args("unknown").is_err());
         let mut input = CsvImportInput {
