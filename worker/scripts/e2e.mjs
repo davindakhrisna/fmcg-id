@@ -684,6 +684,10 @@ async function main() {
 				/frame-ancestors 'none'/,
 			);
 			assert.equal(page.headers.get("x-frame-options"), "DENY");
+			assert.match(
+				page.headers.get("content-security-policy") ?? "",
+				/form-action 'self' http:\/\/127\.0\.0\.1:\d+/,
+			);
 			assert.match(page.headers.get("cache-control") ?? "", /no-store/);
 
 			const postParams = new URLSearchParams(params);
