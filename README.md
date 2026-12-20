@@ -10,12 +10,12 @@ Aplikasi tersedia untuk Windows, macOS, dan Linux.
   - Lensa A: harga pangan, makro, komoditas global, dan USD/IDR.
   - Lensa B: emiten FMCG IDX dan laporan keuangan kuartalan.
   - Lensa C: watchlist harga SKU ritel dan marketplace.
-- Halaman Terminal untuk price analysis per seri, halaman Demand untuk analisis permintaan, halaman Analysis untuk analisis lintas seri, dan halaman Settings.
+- Halaman Price untuk price analysis per seri, halaman Demand untuk analisis permintaan, halaman Cross-series untuk analisis lintas seri, dan halaman Settings.
 - Frekuensi daily, monthly, dan quarterly tidak dicampur dalam satu seri, chart, tabel, atau input forecast.
 - Forecast lokal TimesFM 3.0 dengan 9 kuantil (`q10` sampai `q90`) dan horizon per frekuensi.
 - Demand analysis menampilkan sinyal permintaan rumah tangga, pendapatan emiten FMCG, keranjang harga ritel, dan tekanan harga pangan.
 - Analisis lintas seri: perubahan window, perubahan 1 tahun, volatilitas tahunan dengan metadata kalender eksplisit, cakupan forecast, ringkasan per lensa, dan margin emiten.
-- Tabel Series dan FMCG ticker margins di halaman Analysis memakai area gulir dengan header lengket saat baris lebih dari sekitar 10 item.
+- Tabel Series dan FMCG ticker margins di halaman Cross-series memakai area gulir dengan header lengket saat baris lebih dari sekitar 10 item.
 - Ekspor CSV: ringkasan, observasi, forecast, margin emiten, serta observasi dan forecast per seri. Pemisah CSV bisa dipilih koma atau titik koma.
 - Di desktop Tauri, ekspor seluruh observasi dan forecast ditulis streaming langsung dari DuckDB lewat backend Rust.
 - Setup Cloudflare Worker, D1, OAuth, dan MCP langsung dari halaman Settings tanpa wrangler CLI.
@@ -185,7 +185,7 @@ Format CSV untuk `open-fmcg-ingest csv` membutuhkan kolom `ts` (`YYYY-MM-DD`) da
 
 ## Panduan pemakaian
 
-### Terminal
+### Price
 
 - Pilih lensa A, B, atau C di panel kiri.
 - Pilih seri dari daftar di panel kiri.
@@ -200,13 +200,13 @@ Format CSV untuk `open-fmcg-ingest csv` membutuhkan kolom `ts` (`YYYY-MM-DD`) da
 Halaman Demand merangkum:
 
 - Sinyal penjualan riil (IPR), keyakinan konsumen (SK), inflasi IHK, median pendapatan emiten FMCG, dan median perubahan keranjang SKU ritel.
-- Tabel indikator permintaan yang bisa diklik untuk membuka chart di Terminal.
+- Tabel indikator permintaan yang bisa diklik untuk membuka chart di halaman Price.
 - Tabel tekanan harga pangan dari seri lensa A kategori harga pangan.
 - Tabel pendapatan emiten FMCG dari seri lensa B.
 
 Jika seri indikator belum diimpor, halaman menampilkan empty state yang menjelaskan cara menambah seri demand.
 
-### Analysis
+### Cross-series
 
 - Tabel semua seri dengan filter lensa, filter frekuensi, pencarian, sorting kolom, dan unit pada sel nilai terakhir.
 - Tabel Series dan FMCG ticker margins memiliki scrollbar internal saat isinya panjang, dengan header kolom tetap terlihat.

@@ -110,7 +110,7 @@ Motion:
 
 - Single flat `54px` strip with a bottom 1px `--line` rule. No filled amber tabs.
 - Left: `F` monogram in amber on a black square with a 1px `--line` border, then `Open FMCG` in 18px display weight 700 and the subtitle in 11px mono `--muted`. Never abbreviate the brand with a slash.
-- Middle: primary view links `Terminal`, `Demand`, `Analysis`, and `Settings` in sentence case, sans 13px weight 500. The active view is white with a 2px amber underline on the bar's bottom edge; inactive links are `--muted` and turn white on hover.
+- Middle: primary view links `Price`, `Demand`, `Cross-series`, and `Settings` in sentence case, sans 13px weight 500. The active view is white with a 2px amber underline on the bar's bottom edge; inactive links are `--muted` and turn white on hover.
 - Right: `Data as of` label and date in mono 11px, a rectangular `ID` or `EN` language button showing the current locale, and a rectangular cloud status tag. The language button's accessible label states the target language, and the choice persists in `localStorage` under `open-fmcg.locale`.
 - Cloud tag shows text (`online`, `offline`, `stale`, or not configured) plus a 1px border. Online uses amber text and border; offline, stale, and idle use orange; unconfigured uses `--muted`. No dot, glow, or fill.
 - Do not repeat the view subtitle in the top bar. The page heading owns that copy.
@@ -121,7 +121,7 @@ Motion:
 - The terminal workspace collapses to one column. The lens switcher becomes a three-column strip above the series list, and the series list gets a bounded scroll region.
 - Series header, chart toolbar, filters, and sheet actions stack without clipping. Data tables scroll horizontally inside their own wrapper.
 
-## Terminal workspace
+## Price workspace
 
 Desktop layout is a `288px` rail plus the main sheet. Both panes scroll independently inside the viewport; the top bar stays fixed.
 
@@ -174,12 +174,12 @@ The Demand workspace is the counterpart to price analysis and uses the same ledg
 
 - Header: title, subtitle, and a fact strip with indicator count, ticker count, SKU count, and data as of date.
 - Signal band: five ruled cells in one row on desktop (three columns below `1080px`, two columns below `760px`): Real sales (IPR), Consumer confidence (SK), CPI inflation (YoY), FMCG revenue growth (median), and Retail SKU basket (median). Each cell shows its value, change context, source, and a link to the source series when one exists. A missing signal renders `-`, never a fabricated value.
-- Demand indicators table: every series that matches demand metadata (lens A with `category` `permintaan` or `demand`, id prefix `a:demand:` or `a:permintaan:`, or recognized IPR/SK ids/titles). Clicking a title opens Terminal.
+- Demand indicators table: every series that matches demand metadata (lens A with `category` `permintaan` or `demand`, id prefix `a:demand:` or `a:permintaan:`, or recognized IPR/SK ids/titles). Clicking a title opens Price.
 - Food price pressure table: lens A food price series ordered by absolute window change, with the series unit in the latest value cell.
 - FMCG revenue growth table: quarterly margins derived from lens B revenue and net profit series, with source column.
-- Tables reuse the Analysis scroll region, sticky header, numeric alignment, and mono styling. Empty data renders a plain empty state explaining how to ingest demand series.
+- Tables reuse the Cross-series scroll region, sticky header, numeric alignment, and mono styling. Empty data renders a plain empty state explaining how to ingest demand series.
 
-## Analysis workspace
+## Cross-series workspace
 
 - Page container max width `1280px` with `24px 32px` padding. Header has title and subtitle left, export buttons right. Export buttons are secondary ghost buttons and keep their action names through the flow.
 - Fact strip is a ruled row with top and bottom 1px rules, mono 11px `--muted`, facts separated by `|`.

@@ -20,6 +20,8 @@ from open_fmcg_forecast.ingest import (
     main,
     parse_csv_points,
     parse_pihps_chart,
+    parse_pihps_grid,
+    parse_pihps_ref,
     parse_yahoo_chart,
 )
 from open_fmcg_forecast.seed import init_database, run_seed
@@ -686,24 +688,63 @@ class FakePihpsClient:
 
     def fetch_text(self, url: str, *, referer: str | None = None) -> str:
         self.calls.append(url)
-        if url.endswith("/hargapangan"):
-            return '<input id="temp_id" value="pihps-session" />'
-        return json.dumps(
+        if "GetRefCommodityAndCategory" in url:
+            return json.dumps(
+                {
+                    "data": [
+                        {"id": "cat_7", "name": "Cabai Merah"},
+                        {"id": "com_14", "name": "Cabai Merah Keriting "},
+                    ]
+                }
+            )
+        if "GetGridDataKomoditas" in url:
+            return json.dumps(
+                {
+                    "data": [
+                        {
+                            "no": "I",
+                            "name": "Semua Provinsi",
+                            "level": 0,
+                            "17/12/2026": "91,000",
+                            "18/12/2026": "93,200",
+                            "19/12/2026": "-",
+                        }
+                    ]
+                }
+            )
+        raise AssertionError(f"unexpected URL: {url}")
+
+
+def test_parse_pihps_grid_and_ref() -> None:
+    refs = parse_pihps_ref(
+        json.dumps(
             {
                 "data": [
+                    {"id": "cat_1", "name": "Beras"},
+                    {"id": "com_3", "name": "Beras Kualitas Medium I"},
+                ]
+            }
+        )
+    )
+    assert refs == {"beras kualitas medium i": "com_3"}
+    points = parse_pihps_grid(
+        json.dumps(
+            {
+                "data": [
+                    {"no": "II", "name": "Aceh", "level": 1, "17/12/2026": "1"},
                     {
-                        "date": "2026-12-17T00:00:00",
-                        "nominal": 91000.0,
-                        "price_type_id": 1,
-                    },
-                    {
-                        "date": "2026-12-18T00:00:00",
-                        "nominal": 93200.0,
-                        "price_type_id": 1,
+                        "no": "I",
+                        "name": "Semua Provinsi",
+                        "level": 0,
+                        "16/12/2026": "16,500",
+                        "17/12/2026": "16,800",
+                        "18/12/2026": "-",
                     },
                 ]
             }
         )
+    )
+    assert points == [(date(2026, 12, 16), 16500.0), (date(2026, 12, 17), 16800.0)]
 
 
 def test_ingest_pihps_replaces_sample_and_records_real_source(
@@ -728,6 +769,8 @@ def test_ingest_pihps_replaces_sample_and_records_real_source(
         db_path,
         specs=[PIHPS_SPECS[1]],
         client=client,
+        start_date=date(2026, 12, 1),
+        end_date=date(2026, 12, 20),
     )
     assert summary["series"] == 1
     assert summary["failed"] == []

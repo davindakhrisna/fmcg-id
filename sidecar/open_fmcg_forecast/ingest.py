@@ -751,6 +751,12 @@ def ingest_sku(
 
 PIHPS_HOME = "https://www.bi.go.id/hargapangan"
 PIHPS_CHART_URL = "https://www.bi.go.id/hargapangan/WebSite/Home/GetChartData"
+PIHPS_REF_URL = (
+    "https://www.bi.go.id/hargapangan/WebSite/TabelHarga/GetRefCommodityAndCategory"
+)
+PIHPS_GRID_URL = (
+    "https://www.bi.go.id/hargapangan/WebSite/TabelHarga/GetGridDataKomoditas"
+)
 
 
 @dataclass(frozen=True)
@@ -854,9 +860,139 @@ def parse_pihps_chart(payload: bytes | str) -> list[tuple[date, float]]:
         raise ValueError("PIHPS tidak mengembalikan observasi harga")
     return sorted(points.items(), key=lambda item: item[0])
 
+def normalize_commodity_name(value: str) -> str:
+    return " ".join(value.strip().lower().split())
+
+
+def parse_pihps_ref(payload: bytes | str) -> dict[str, str]:
+    text = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else payload
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"respons referensi PIHPS bukan JSON valid: {error}") from error
+    rows = document.get("data") if isinstance(document, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("respons referensi PIHPS tidak memiliki array data")
+    mapping: dict[str, str] = {}
+    for entry in rows:
+        if not isinstance(entry, dict):
+            continue
+        ref_id = entry.get("id")
+        name = entry.get("name")
+        if (
+            isinstance(ref_id, str)
+            and ref_id.startswith("com_")
+            and isinstance(name, str)
+            and name.strip()
+        ):
+            mapping[normalize_commodity_name(name)] = ref_id
+    if not mapping:
+        raise ValueError("referensi komoditas PIHPS kosong")
+    return mapping
+
+
+def parse_pihps_grid(payload: bytes | str) -> list[tuple[date, float]]:
+    text = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else payload
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"respons grid PIHPS bukan JSON valid: {error}") from error
+    rows = document.get("data") if isinstance(document, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("respons grid PIHPS tidak memiliki array data")
+    national = next(
+        (
+            entry
+            for entry in rows
+            if isinstance(entry, dict)
+            and entry.get("level") == 0
+            and isinstance(entry.get("name"), str)
+            and "semua provinsi" in entry["name"].strip().lower()
+        ),
+        None,
+    )
+    if national is None:
+        return []
+    points: dict[date, float] = {}
+    for raw_key, raw_value in national.items():
+        if raw_key in {"no", "name", "level"} or not isinstance(raw_key, str):
+            continue
+        if not isinstance(raw_value, str):
+            continue
+        cleaned = raw_value.strip()
+        if not cleaned or cleaned == "-":
+            continue
+        try:
+            ts = datetime.strptime(raw_key, "%d/%m/%Y").date()
+            number = cleaned.replace(",", "").replace(" ", "")
+            value = float(number)
+        except ValueError:
+            continue
+        if math.isfinite(value) and value > 0:
+            points[ts] = value
+    return sorted(points.items(), key=lambda item: item[0])
+
+
+def fetch_pihps_history(
+    client: Any,
+    ref_id: str,
+    start_date: date,
+    end_date: date,
+    *,
+    chunk_days: int = 365,
+) -> list[tuple[date, float]]:
+    points: dict[date, float] = {}
+    cursor = start_date
+    while cursor <= end_date:
+        chunk_end = min(end_date, cursor + timedelta(days=chunk_days - 1))
+        query = urlencode(
+            {
+                "price_type_id": 1,
+                "comcat_id": ref_id,
+                "province_id": 0,
+                "regency_id": "",
+                "showKota": "false",
+                "showPasar": "false",
+                "tipe_laporan": 1,
+                "start_date": cursor.isoformat(),
+                "end_date": chunk_end.isoformat(),
+            }
+        )
+        try:
+            payload = client.fetch_text(
+                f"{PIHPS_GRID_URL}?{query}",
+                referer=PIHPS_HOME,
+            )
+        except (RuntimeError, OSError) as error:
+            if chunk_days <= 90:
+                raise
+            middle = cursor + timedelta(days=(chunk_end - cursor).days // 2)
+            first = fetch_pihps_history(
+                client, ref_id, cursor, middle, chunk_days=chunk_days // 2
+            )
+            second = fetch_pihps_history(
+                client,
+                ref_id,
+                middle + timedelta(days=1),
+                chunk_end,
+                chunk_days=chunk_days // 2,
+            )
+            for ts, value in first + second:
+                if start_date <= ts <= end_date:
+                    points[ts] = value
+            cursor = chunk_end + timedelta(days=1)
+            continue
+        for ts, value in parse_pihps_grid(payload):
+            if start_date <= ts <= end_date:
+                points[ts] = value
+        cursor = chunk_end + timedelta(days=1)
+    return sorted(points.items(), key=lambda item: item[0])
+
+
 class PihpsClient:
-    def __init__(self, timeout: float = 20.0) -> None:
+    def __init__(self, timeout: float = 40.0, retries: int = 2) -> None:
         self.timeout = timeout
+        self.retries = retries
         context = ssl.create_default_context(cafile=certifi.where())
         self.opener = build_opener(
             HTTPSHandler(context=context),
@@ -871,11 +1007,16 @@ class PihpsClient:
         if referer:
             headers["Referer"] = referer
         request = Request(url, headers=headers)
-        try:
-            with self.opener.open(request, timeout=self.timeout) as response:
-                return response.read().decode("utf-8", errors="replace")
-        except (HTTPError, URLError, TimeoutError, OSError) as error:
-            raise RuntimeError(f"Gagal mengambil data PIHPS {url}: {error}") from error
+        last_error: Exception | None = None
+        for attempt in range(self.retries + 1):
+            try:
+                with self.opener.open(request, timeout=self.timeout) as response:
+                    return response.read().decode("utf-8", errors="replace")
+            except (HTTPError, URLError, TimeoutError, OSError, ValueError) as error:
+                last_error = error
+                if attempt < self.retries:
+                    time.sleep(1.5 ** (attempt + 1))
+        raise RuntimeError(f"Gagal mengambil data PIHPS {url}: {last_error}") from last_error
 
 def fetch_pihps_chart(
     client: Any, temp_id: str, commodity: str
@@ -892,20 +1033,44 @@ def ingest_pihps(
     *,
     specs: Sequence[PihpsSpec] | None = None,
     client: Any | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
 ) -> dict[str, object]:
     selected = list(specs) if specs is not None else list(PIHPS_SPECS)
     source_client = client or PihpsClient()
-    home = source_client.fetch_text(PIHPS_HOME)
-    temp_id = extract_pihps_temp_id(home)
+    refs = parse_pihps_ref(source_client.fetch_text(PIHPS_REF_URL))
+    end = end_date or _today_utc()
+    if end > _today_utc() + timedelta(days=1):
+        raise ValueError("Tanggal akhir PIHPS tidak boleh di masa depan")
+    start = start_date or date(2017, 1, 1)
+    if start > end:
+        raise ValueError("Tanggal mulai PIHPS harus sebelum tanggal akhir")
     updated_at = _now_iso()
     items: list[tuple[dict[str, str], list[tuple[date, float]], str]] = []
     details: list[dict[str, object]] = []
     failed: list[dict[str, str]] = []
     for spec in selected:
+        ref_id = refs.get(normalize_commodity_name(spec.commodity))
+        if ref_id is None:
+            failed.append(
+                {
+                    "series_id": spec.series_id,
+                    "error": f"komoditas PIHPS tidak ditemukan: {spec.commodity.strip()}",
+                }
+            )
+            continue
         try:
-            points = fetch_pihps_chart(source_client, temp_id, spec.commodity)
+            points = fetch_pihps_history(source_client, ref_id, start, end)
         except (RuntimeError, ValueError, TypeError, OSError) as error:
             failed.append({"series_id": spec.series_id, "error": str(error)})
+            continue
+        if not points:
+            failed.append(
+                {
+                    "series_id": spec.series_id,
+                    "error": "PIHPS tidak mengembalikan observasi harga",
+                }
+            )
             continue
         meta = {
             "id": spec.series_id,
@@ -922,6 +1087,7 @@ def ingest_pihps(
             {
                 "series_id": spec.series_id,
                 "commodity": spec.commodity.strip(),
+                "pihps_id": ref_id,
                 "observations": len(points),
                 "from": points[0][0].isoformat(),
                 "to": points[-1][0].isoformat(),
@@ -935,6 +1101,7 @@ def ingest_pihps(
         "details": details,
         "failed": failed,
     }
+
 
 def _date_arg(value: str) -> date:
     try:
@@ -986,9 +1153,11 @@ def main(argv: list[str] | None = None) -> int:
     sku.add_argument("--watchlist", type=Path, required=True)
     sku.add_argument("--date", type=_date_arg, default=None)
     pihps = subparsers.add_parser(
-        "pihps", help="Ambil harga pangan harian nyata dari PIHPS Bank Indonesia"
+        "pihps", help="Ambil histori harga pangan harian nyata dari PIHPS Bank Indonesia"
     )
     pihps.add_argument("--db", type=Path, default=default_db_path())
+    pihps.add_argument("--start", type=_date_arg, default=None)
+    pihps.add_argument("--end", type=_date_arg, default=None)
 
     args = parser.parse_args(argv)
     try:
@@ -1013,7 +1182,9 @@ def main(argv: list[str] | None = None) -> int:
                 calendar=args.calendar,
             )
         elif args.command == "pihps":
-            summary = ingest_pihps(args.db)
+            summary = ingest_pihps(
+                args.db, start_date=args.start, end_date=args.end
+            )
         else:
             summary = ingest_sku(args.db, args.watchlist, as_of=args.date)
     except CLI_ERRORS as error:
