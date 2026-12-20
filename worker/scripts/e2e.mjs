@@ -886,10 +886,14 @@ async function main() {
 
 		const list = await mcp(confTokens.access_token, "tools/list", {});
 		assert.deepEqual(list.body.result.tools.map((tool) => tool.name).sort(), [
+			"add_sku_watchlist_item",
 			"get_forecast",
 			"get_series",
+			"get_sku_watchlist",
 			"get_sync_status",
 			"list_series",
+			"remove_sku_watchlist_item",
+			"reset_sku_watchlist",
 		]);
 
 		const seriesList = await toolCall(confTokens.access_token, "list_series", {

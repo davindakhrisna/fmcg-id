@@ -22,7 +22,7 @@ let {
 	onRefreshData?: () => void | Promise<void>;
 } = $props();
 
-type TaskKey = "pihps" | "trends" | "yahoo" | "financials";
+type TaskKey = "pihps" | "trends" | "yahoo" | "financials" | "bps";
 
 let activeTask = $state<TaskKey | null>(null);
 let taskNotice = $state<string | null>(null);
@@ -520,9 +520,10 @@ async function handleIngestSku() {
 
 <style>
 	.data-page {
-		max-width: 1180px;
+		width: 100%;
+		max-width: 1520px;
 		margin: 0 auto;
-		padding: 24px 32px 48px;
+		padding: 28px 36px 52px;
 		display: flex;
 		flex-direction: column;
 	}
@@ -577,21 +578,19 @@ async function handleIngestSku() {
 
 	.source-grid {
 		display: grid;
-		grid-template-columns: repeat(4, minmax(0, 1fr));
-		border-top: 1px solid var(--line);
-		border-bottom: 1px solid var(--line);
+		grid-template-columns: repeat(5, minmax(0, 1fr));
+		gap: 1px;
+		border: 1px solid var(--line);
+		background: var(--line);
 	}
 
 	.source-card {
 		display: flex;
 		flex-direction: column;
-		gap: 10px;
-		padding: 16px;
+		gap: 12px;
+		padding: 18px;
 		min-width: 0;
-	}
-
-	.source-card + .source-card {
-		border-left: 1px solid var(--line);
+		background: var(--ink);
 	}
 
 	.source-card h3 {
@@ -684,6 +683,8 @@ async function handleIngestSku() {
 		display: flex;
 		flex-direction: column;
 		border-top: 1px solid var(--line);
+		max-height: 640px;
+		overflow-y: auto;
 	}
 
 	.sku-row {

@@ -67,11 +67,10 @@ describe("SettingsPage", () => {
 		expect(body).not.toContain("Deploy Worker ke Cloudflare");
 	});
 
-	it("renders guide, update, storage, and SKU panels", () => {
+	it("renders guide, update, and storage panels", () => {
 		const { body } = renderSettings(appInfo());
 		expect(body).toContain("Update aplikasi");
 		expect(body).toContain("Cache dan penyimpanan");
-		expect(body).toContain("SKU Watchlist");
 		expect(body).toContain("Buka panduan lengkap");
 	});
 

@@ -33,5 +33,8 @@ export async function runScheduledCleanup(env: Pick<Env, "DB">): Promise<void> {
 		env.DB.prepare(
 			`DELETE FROM series WHERE generation NOT IN (${KEEP_GENERATIONS_SQL})`,
 		).bind(now),
+		env.DB.prepare(
+			`DELETE FROM sku_watchlist WHERE generation NOT IN (${KEEP_GENERATIONS_SQL})`,
+		).bind(now),
 	]);
 }

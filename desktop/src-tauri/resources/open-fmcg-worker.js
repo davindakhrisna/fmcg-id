@@ -1338,6 +1338,9 @@ async function runScheduledCleanup(env) {
     ).bind(now),
     env.DB.prepare(
       `DELETE FROM series WHERE generation NOT IN (${KEEP_GENERATIONS_SQL})`
+    ).bind(now),
+    env.DB.prepare(
+      `DELETE FROM sku_watchlist WHERE generation NOT IN (${KEEP_GENERATIONS_SQL})`
     ).bind(now)
   ]);
 }
@@ -7427,6 +7430,18 @@ var rateLimits = sqliteTable("rate_limits", {
   windowStart: integer("window_start").notNull(),
   hits: integer("hits").notNull()
 });
+var skuWatchlist = sqliteTable(
+  "sku_watchlist",
+  {
+    generation: text("generation").notNull(),
+    seriesId: text("series_id").notNull(),
+    title: text("title").notNull(),
+    unit: text("unit").notNull(),
+    url: text("url").notNull(),
+    category: text("category").notNull()
+  },
+  (table) => [primaryKey({ columns: [table.generation, table.seriesId] })]
+);
 
 // src/security.ts
 function isRecord(value) {
@@ -7599,26 +7614,26 @@ function page(title, body) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title>
 <style>
-:root { color-scheme: dark; --ink: #000000; --panel: #0e0e0e; --line: #2b2b2b; --paper: #ffffff; --paper-dim: #d1d5db; --muted: #a3a3a3; --pandan: #ffb000; --cabai: #ff6b00; --kunyit: #ff6b00; }
+:root { color-scheme: dark; --ink: #000000; --surface: #0a0a0a; --line: #262626; --line-soft: rgba(255, 255, 255, 0.1); --line-strong: #3d3d3d; --text: #ffffff; --text-2: #d4d4d4; --muted: #a3a3a3; --amber: #ffb000; --orange: #ff6b00; }
 * { box-sizing: border-box; }
-body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--ink); color: var(--paper); font: 15px/1.5 "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif; padding: 24px; }
-main { width: 100%; max-width: 440px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 28px; }
-.brand { font-size: 12px; letter-spacing: 0.08em; color: var(--pandan); font-weight: 600; font-family: ui-monospace, monospace; }
-h1 { margin: 10px 0 8px; font-size: 26px; line-height: 1.15; letter-spacing: -0.02em; }
-p { margin: 0 0 16px; color: var(--muted); }
-strong { color: var(--paper); }
-.redirect { background: var(--ink); border: 1px solid var(--line); border-radius: 2px; padding: 10px 12px; margin-bottom: 16px; font-size: 12px; color: var(--muted); font-family: ui-monospace, monospace; }
-.redirect code { display: block; margin-top: 3px; color: var(--paper); word-break: break-all; }
-.warn { background: rgb(255 176 0 / 0.08); border: 1px solid rgb(255 176 0 / 0.28); color: var(--pandan); padding: 9px 11px; border-radius: 2px; margin-bottom: 16px; font-size: 12.5px; }
-label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
-input[type=password] { width: 100%; padding: 10px 12px; border-radius: 2px; border: 1px solid var(--line); background: #090909; color: var(--paper); font: inherit; outline: none; }
-input[type=password]:focus { border-color: var(--pandan); outline: 2px solid var(--pandan); outline-offset: 1px; }
-button { margin-top: 14px; width: 100%; padding: 12px 14px; border: 1px solid var(--pandan); border-radius: 2px; background: var(--pandan); color: #000000; font: inherit; font-weight: 700; cursor: pointer; }
-button:hover { filter: brightness(1.06); }
-button:focus-visible { outline: 2px solid var(--paper); outline-offset: 2px; }
-.error { background: rgb(255 107 0 / 0.1); border: 1px solid rgb(255 107 0 / 0.34); color: #ffb4a4; padding: 10px 12px; border-radius: 2px; margin-bottom: 16px; font-size: 13px; }
-.meta { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); font-family: ui-monospace, monospace; }
-code { color: var(--paper); word-break: break-all; font-family: ui-monospace, monospace; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--ink); color: var(--text); font: 13.5px/1.45 ui-sans-serif, system-ui, sans-serif; padding: 24px; }
+main { width: 100%; max-width: 420px; padding: 28px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.brand { font-size: 11px; letter-spacing: 0.01em; color: var(--amber); font-weight: 500; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+h1 { margin: 10px 0 8px; font-family: ui-sans-serif, system-ui, sans-serif; font-size: 26px; font-weight: 600; line-height: 1.12; letter-spacing: -0.02em; color: var(--text); }
+p { margin: 0 0 14px; color: var(--text-2); font-size: 13.5px; line-height: 1.45; }
+strong { color: var(--text); }
+.redirect { background: var(--surface); border: 1px solid var(--line); border-radius: 2px; padding: 10px 12px; margin-bottom: 14px; font-size: 11.5px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.redirect code { display: block; margin-top: 4px; color: var(--text); word-break: break-all; }
+.warn { background: var(--surface); border-left: 2px solid var(--amber); color: var(--amber); padding: 8px 12px; margin-bottom: 14px; font-size: 12px; line-height: 1.45; }
+label { display: block; font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); margin-bottom: 6px; }
+input[type=password] { width: 100%; height: 34px; padding: 0 10px; border-radius: 2px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); font: 12px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace; outline: none; }
+input[type=password]:focus { border-color: var(--amber); outline: 2px solid var(--amber); outline-offset: 1px; }
+button { margin-top: 14px; width: 100%; min-height: 34px; padding: 0 14px; border: 1px solid var(--amber); border-radius: 2px; background: var(--amber); color: #000000; font: 600 12.5px/1.2 ui-sans-serif, system-ui, sans-serif; cursor: pointer; }
+button:hover { background: #ffc233; border-color: #ffc233; }
+button:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.error { background: var(--surface); border-left: 2px solid var(--orange); color: var(--orange); padding: 8px 12px; margin-bottom: 14px; font-size: 12.5px; line-height: 1.45; }
+.meta { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line-soft); font-size: 11px; line-height: 1.5; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+code { color: var(--text); word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 </style>
 </head>
 <body><main>${body}</main></body>
@@ -8650,6 +8665,45 @@ var TOOL_DEFINITIONS = [
       destructiveHint: false,
       openWorldHint: false
     }
+  },
+  {
+    name: "get_sku_watchlist",
+    description: "List the synced SKU watchlist for lens C, including series id, title, unit, URL, and category.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+  },
+  {
+    name: "remove_sku_watchlist_item",
+    description: "Remove an item from the synced SKU watchlist by series_id.",
+    inputSchema: {
+      type: "object",
+      properties: { series_id: { type: "string" } },
+      required: ["series_id"],
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
+  },
+  {
+    name: "reset_sku_watchlist",
+    description: "Remove all items from the synced SKU watchlist. The desktop app reseeds defaults if the local list becomes empty.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
+  },
+  {
+    name: "add_sku_watchlist_item",
+    description: "Add a product URL to the synced SKU watchlist. The desktop app merges it on next startup or sync. Categories: makanan & minuman, kecantikan, kesehatan, ibu & bayi. Units: IDR/pcs, IDR/botol, IDR/pack, IDR/karton, IDR/kg, IDR/liter.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Product name" },
+        url: { type: "string", description: "Public product page URL" },
+        unit: { type: "string" },
+        category: { type: "string" }
+      },
+      required: ["title", "url", "unit", "category"],
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
   }
 ];
 async function activeGeneration(env) {
@@ -8842,6 +8896,67 @@ async function runTool(env, name, args) {
         ],
         cloud_mirror: "Desktop pushes a compact mirror: latest 365 daily observations per series, full monthly/quarterly observations, and latest forecasts (limits: 300 series, 15000 observations, 4000 forecast points)."
       });
+    }
+    case "get_sku_watchlist": {
+      if (!generation) return toolResult({ items: [] });
+      const rows = await db.select().from(skuWatchlist).where(eq(skuWatchlist.generation, generation));
+      return toolResult({
+        items: rows.map((row) => ({
+          series_id: row.seriesId,
+          title: row.title,
+          unit: row.unit,
+          url: row.url,
+          category: row.category
+        }))
+      });
+    }
+    case "add_sku_watchlist_item": {
+      if (!generation) return toolError("No synced snapshot yet. Push a snapshot from the desktop app first.");
+      const title = typeof args.title === "string" ? args.title.trim() : "";
+      const url = typeof args.url === "string" ? args.url.trim() : "";
+      const unit = typeof args.unit === "string" ? args.unit.trim() : "";
+      const category = typeof args.category === "string" ? args.category.trim() : "";
+      if (!title || title.length > 160) return toolError("title is required and must be at most 160 characters");
+      if (!/^https?:\/\/\S+$/i.test(url) || url.length > 1e3) return toolError("url must start with http:// or https://");
+      const units = ["IDR/pcs", "IDR/botol", "IDR/pack", "IDR/karton", "IDR/kg", "IDR/liter"];
+      if (!units.includes(unit)) return toolError("unsupported unit");
+      const categories = ["makanan & minuman", "kecantikan", "kesehatan", "ibu & bayi"];
+      if (!categories.includes(category)) return toolError("unsupported category");
+      const existing = await db.select().from(skuWatchlist).where(eq(skuWatchlist.generation, generation));
+      if (existing.length >= 100) return toolError("SKU watchlist allows at most 100 items");
+      if (existing.some((row) => row.url === url)) return toolError("product URL already exists in watchlist");
+      const base = "c:sku:" + (title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "sku").slice(0, 48);
+      let seriesId = base;
+      let suffix = 2;
+      while (existing.some((row) => row.seriesId === seriesId)) {
+        seriesId = `${base}-${suffix}`;
+        suffix += 1;
+      }
+      const item = { seriesId, title, unit, url, category };
+      await db.insert(skuWatchlist).values({ generation, ...item });
+      return toolResult({
+        series_id: item.seriesId,
+        title: item.title,
+        unit: item.unit,
+        url: item.url,
+        category: item.category,
+        count: existing.length + 1
+      });
+    }
+    case "remove_sku_watchlist_item": {
+      if (!generation) return toolError("No synced snapshot yet.");
+      const seriesId = typeof args.series_id === "string" ? args.series_id.trim() : "";
+      if (!seriesId) return toolError("series_id is required");
+      const existing = await db.select().from(skuWatchlist).where(eq(skuWatchlist.generation, generation));
+      if (!existing.some((row) => row.seriesId === seriesId)) return toolError("SKU not found in watchlist");
+      await db.delete(skuWatchlist).where(and(eq(skuWatchlist.generation, generation), eq(skuWatchlist.seriesId, seriesId)));
+      return toolResult({ removed: seriesId, remaining: existing.length - 1 });
+    }
+    case "reset_sku_watchlist": {
+      if (!generation) return toolError("No synced snapshot yet.");
+      const existing = await db.select().from(skuWatchlist).where(eq(skuWatchlist.generation, generation));
+      await db.delete(skuWatchlist).where(eq(skuWatchlist.generation, generation));
+      return toolResult({ removed: existing.length, remaining: 0 });
     }
     default:
       throw new Error(`Unhandled tool: ${name}`);
@@ -9169,11 +9284,30 @@ function parseStartPayload(raw2) {
       updated_at: timestampString(item.updated_at, `${label}.updated_at`)
     };
   });
+  const rawWatchlist = raw2.sku_watchlist ?? [];
+  if (!Array.isArray(rawWatchlist)) fail("sku_watchlist must be an array");
+  if (rawWatchlist.length > 100) fail("too many sku_watchlist items (max 100)");
+  const watchlistIds = /* @__PURE__ */ new Set();
+  const sku_watchlist = rawWatchlist.map((item, index2) => {
+    const label = `sku_watchlist[${index2}]`;
+    if (!isRecord3(item)) fail(`${label} must be an object`);
+    const id = boundedString(item.series_id, `${label}.series_id`, 81);
+    if (!id.startsWith("c:sku:") || watchlistIds.has(id)) fail(`${label}.series_id is invalid or duplicate`);
+    watchlistIds.add(id);
+    return {
+      series_id: id,
+      title: boundedString(item.title, `${label}.title`),
+      unit: boundedString(item.unit, `${label}.unit`, 80),
+      url: boundedString(item.url, `${label}.url`, 1e3),
+      category: boundedString(item.category, `${label}.category`, 200)
+    };
+  });
   return {
     snapshot_version: 1,
     generated_at: generatedAt,
     desktop_id: desktopId,
     series: series2,
+    sku_watchlist,
     counts: { observations: observationsCount, forecasts: forecastsCount }
   };
 }
@@ -9353,6 +9487,20 @@ syncRoutes.post("/sync/start", async (c) => {
         status: "uploading"
       })
     ];
+    for (const chunk of chunked(input.sku_watchlist ?? [], 10)) {
+      statements.push(
+        db.insert(skuWatchlist).values(
+          chunk.map((item) => ({
+            generation,
+            seriesId: item.series_id,
+            title: item.title,
+            unit: item.unit,
+            url: item.url,
+            category: item.category
+          }))
+        )
+      );
+    }
     for (const chunk of chunked(input.series, 10)) {
       statements.push(
         db.insert(series).values(
@@ -9631,6 +9779,23 @@ syncRoutes.post("/sync/abort", async (c) => {
     )
   );
   return c.json({ ok: true });
+});
+syncRoutes.get("/sku-watchlist", async (c) => {
+  if (!c.env.SYNC_TOKEN) return c.json({ error: "server_misconfigured" }, 500);
+  if (!await requireSyncAuth(c)) return c.json({ error: "unauthorized" }, 401);
+  const db = drizzle(c.env.DB);
+  const [meta] = await db.select().from(syncMeta).where(eq(syncMeta.id, 1)).limit(1);
+  if (!meta) return c.json({ items: [] });
+  const rows = await db.select().from(skuWatchlist).where(eq(skuWatchlist.generation, meta.activeGeneration));
+  return c.json({
+    items: rows.map((row) => ({
+      series_id: row.seriesId,
+      title: row.title,
+      unit: row.unit,
+      url: row.url,
+      category: row.category
+    }))
+  });
 });
 syncRoutes.post("/tokens/revoke-all", async (c) => {
   if (!c.env.SYNC_TOKEN) {

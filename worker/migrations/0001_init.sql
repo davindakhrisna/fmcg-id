@@ -112,3 +112,14 @@ CREATE TABLE IF NOT EXISTS rate_limits (
   window_start INTEGER NOT NULL,
   hits INTEGER NOT NULL
 );
+
+
+CREATE TABLE IF NOT EXISTS sku_watchlist (
+  generation TEXT NOT NULL,
+  series_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  unit TEXT NOT NULL,
+  url TEXT NOT NULL,
+  category TEXT NOT NULL,
+  PRIMARY KEY (generation, series_id)
+);

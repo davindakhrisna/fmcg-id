@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 use ureq::Agent;
 
 use super::{
-    config_path, db_path, model_path, repo_root, run_with_timeout, sidecar_command, utc_now_iso,
+    config_path, db_path, load_config, model_path, repo_root, run_with_timeout, sidecar_command,
+    sync_token, sync_url, utc_now_iso,
 };
 
 const UPDATE_RELEASES_URL: &str =
@@ -588,6 +589,7 @@ pub(crate) fn clean_storage(targets: Vec<String>) -> Result<Value, String> {
 const DATA_INGEST_TIMEOUT: Duration = Duration::from_secs(600);
 const CSV_IMPORT_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_CSV_BYTES: usize = 25 * 1024 * 1024;
+const PULL_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn data_ingest_args(task: &str) -> Result<Vec<&'static str>, String> {
     match task {
@@ -595,6 +597,7 @@ fn data_ingest_args(task: &str) -> Result<Vec<&'static str>, String> {
         "trends" => Ok(vec!["trends"]),
         "yahoo" => Ok(vec!["yahoo", "--range", "10y"]),
         "financials" => Ok(vec!["financials"]),
+        "bps" => Ok(vec!["bps"]),
         _ => Err(format!("unsupported data task: {task}")),
     }
 }
@@ -623,6 +626,13 @@ pub(crate) async fn run_data_ingest(task: String) -> Result<Value, String> {
         let mut command = sidecar_command("ingest");
         for arg in args {
             command.arg(arg);
+        }
+        if task == "bps" {
+            let key = load_config()
+                .bps_api_key
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| "BPS API key is not set in Settings".to_string())?;
+            command.env("BPS_API_KEY", key);
         }
         command.arg("--db").arg(db_path());
         let output = run_with_timeout(command, DATA_INGEST_TIMEOUT)?;
@@ -730,6 +740,61 @@ pub(crate) async fn import_csv_data(request: CsvImportInput) -> Result<Value, St
     })
     .await
     .map_err(|error| format!("CSV import task failed: {error}"))?
+}
+
+pub(crate) fn sku_watchlist_snapshot_items() -> Vec<SkuWatchlistItem> {
+    ensure_sku_watchlist()
+        .map(|(_, items)| items)
+        .unwrap_or_default()
+}
+
+fn merge_remote_sku_items(remote: Vec<SkuWatchlistItem>) -> Result<(usize, usize), String> {
+    let (path, mut items) = ensure_sku_watchlist()?;
+    let mut added = 0usize;
+    for item in remote {
+        validate_sku_item(&item)?;
+        if items.len() >= MAX_WATCHLIST_ITEMS {
+            break;
+        }
+        if items.iter().any(|existing| existing.series_id == item.series_id || existing.url == item.url) {
+            continue;
+        }
+        items.push(item);
+        added += 1;
+    }
+    if added > 0 {
+        write_sku_watchlist(&path, &items)?;
+    }
+    Ok((added, items.len()))
+}
+
+#[tauri::command]
+pub(crate) fn pull_remote_sku_watchlist() -> Result<Value, String> {
+    let token = sync_token()?;
+    let url = format!("{}/api/sku-watchlist", sync_url());
+    let agent = ureq::builder().timeout(PULL_TIMEOUT).build();
+    let response = agent
+        .get(&url)
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("Accept", "application/json")
+        .call()
+        .map_err(|error| format!("failed to fetch remote SKU watchlist: {error}"))?;
+    let payload = response
+        .into_json::<Value>()
+        .map_err(|error| format!("invalid remote SKU watchlist response: {error}"))?;
+    let raw_items = payload
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut remote = Vec::new();
+    for value in raw_items {
+        if let Ok(item) = serde_json::from_value::<SkuWatchlistItem>(value) {
+            remote.push(item);
+        }
+    }
+    let (added, total) = merge_remote_sku_items(remote)?;
+    Ok(json!({ "added": added, "total": total }))
 }
 
 #[cfg(test)]
@@ -842,6 +907,7 @@ mod tests {
     fn data_ingest_task_args_and_csv_validation_are_checked() {
         assert_eq!(data_ingest_args("pihps").unwrap(), vec!["pihps"]);
         assert_eq!(data_ingest_args("yahoo").unwrap(), vec!["yahoo", "--range", "10y"]);
+        assert_eq!(data_ingest_args("bps").unwrap(), vec!["bps"]);
         assert!(data_ingest_args("unknown").is_err());
         let mut input = CsvImportInput {
             series_id: "a:test:series".to_string(),

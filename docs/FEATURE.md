@@ -106,6 +106,10 @@ Frequencies are never mixed in one series, chart, or forecast input.
 - Trading-day daily series (weekday-only history) advance forecasts on weekdays only.
 - Known limitation: ONNX export accepts only `target` (no covariates), so Indonesian calendar events are desktop annotations, not model inputs. Full INT8 benchmark accuracy degrades heavily; mixed INT8 is the default. See surface limitations in UI/MCP.
 
+## Automatic startup refresh
+
+On every desktop launch the app runs PIHPS, Google Trends, Yahoo Finance, IDNFinancials, and BPS inflation (when a BPS key is saved), runs TimesFM forecast, pulls remote SKU watchlist changes, and pushes a compact snapshot when Cloudflare is configured. Progress is shown in a non-blocking startup banner.
+
 ## Ingestion
 
 - Data page in the app can run PIHPS, Google Trends, Yahoo Finance, and IDNFinancials tasks, import CSV files, and manage SKU watchlist without opening a terminal.
@@ -118,6 +122,8 @@ Frequencies are never mixed in one series, chart, or forecast input.
 - Series metadata validation mirrors Worker limits; lens prefixes (`a:`, `b:`, `c:`) and existing lens/frequency are enforced.
 
 ## OAuth & MCP
+
+MCP tools include read-only snapshot tools plus SKU watchlist write tools: `get_sku_watchlist`, `add_sku_watchlist_item`, `remove_sku_watchlist_item`, and `reset_sku_watchlist`. Cloud snapshots can include up to 100 SKU watchlist items.
 
 - Discovery: `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp` (canonical resource `<origin>/mcp`).
 - Flow: dynamic client registration → consent page (shows redirect URI, owner password required, CSP/frame protection) → authorization code + PKCE S256 → access token (1h) + refresh token (absolute 30-day session, rotation, family revocation on reuse) → `/oauth/revoke`.

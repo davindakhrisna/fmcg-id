@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 import math
+import os
 import re
 import ssl
 import sys
@@ -1646,6 +1647,128 @@ def ingest_trends(
     }
 
 
+BPS_API_BASE = "https://webapi.bps.go.id/v1/api"
+
+
+def parse_bps_monthly_inflation(payload: bytes | str, year: int) -> dict[date, float]:
+    text = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else payload
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"invalid BPS API JSON: {error}") from error
+    if not isinstance(document, dict) or document.get("status") != "OK":
+        message = document.get("message") if isinstance(document, dict) else "unknown error"
+        raise RuntimeError(f"BPS API error: {message}")
+    content = document.get("datacontent")
+    if not isinstance(content, dict):
+        raise ValueError("BPS API response has no datacontent")
+    th_id = year - 1900
+    prefix = f"999910{th_id:03d}"
+    rows: dict[date, float] = {}
+    for key, raw in content.items():
+        if not isinstance(key, str) or not key.startswith(prefix):
+            continue
+        suffix = key[len(prefix):]
+        if not suffix.isdigit():
+            continue
+        month = int(suffix)
+        if not 1 <= month <= 12 or isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            continue
+        value = float(raw)
+        if math.isfinite(value):
+            rows[date(year, month, 1)] = value
+    return rows
+
+
+def yoy_from_monthly_rates(monthly: dict[date, float]) -> dict[date, float]:
+    yoy: dict[date, float] = {}
+    for ts, _ in sorted(monthly.items()):
+        factor = 1.0
+        complete = True
+        for offset in range(11, -1, -1):
+            month_index = ts.year * 12 + (ts.month - 1) - offset
+            key = date(month_index // 12, month_index % 12 + 1, 1)
+            rate = monthly.get(key)
+            if rate is None:
+                complete = False
+                break
+            factor *= 1.0 + rate / 100.0
+        if complete:
+            yoy[ts] = round((factor - 1.0) * 100.0, 2)
+    return yoy
+
+
+def ingest_bps(
+    db_path: Path | None = None,
+    *,
+    api_key: str | None = None,
+    start_year: int = 2016,
+    fetcher: RateLimitedFetcher | None = None,
+) -> dict[str, object]:
+    key = (api_key or os.environ.get("BPS_API_KEY") or "").strip()
+    if not key:
+        raise ValueError("BPS_API_KEY is not set")
+    if start_year < 2000 or start_year > _today_utc().year:
+        raise ValueError("invalid BPS start year")
+    client = fetcher or RateLimitedFetcher(min_interval=0.4, retries=2)
+    monthly: dict[date, float] = {}
+    year_end = _today_utc().year
+    for year in range(start_year, year_end + 1):
+        th_id = year - 1900
+        url = f"{BPS_API_BASE}/list/model/data/domain/0000/var/1/th/{th_id}/key/{quote(key, safe='')}"
+        payload = client.fetch(url)
+        monthly.update(parse_bps_monthly_inflation(payload, year))
+    if not monthly:
+        raise RuntimeError("BPS API returned no national inflation rows")
+    yoy = yoy_from_monthly_rates(monthly)
+    updated_at = _now_iso()
+    items: list[tuple[dict[str, str], list[tuple[date, float]], str]] = []
+    if yoy:
+        meta = {
+            "id": "a:makro:inflasi-ihk",
+            "lens": "A",
+            "frequency": "monthly",
+            "title": "Inflasi IHK (YoY)",
+            "unit": "%",
+            "category": "makro",
+            "updated_at": updated_at,
+            "calendar": "calendar",
+        }
+        items.append(
+            (
+                meta,
+                sorted(yoy.items()),
+                "BPS | Inflasi Bulanan (M-to-M) nasional, diolah YoY",
+            )
+        )
+    meta_mtm = {
+        "id": "a:makro:inflasi-mtm",
+        "lens": "A",
+        "frequency": "monthly",
+        "title": "Inflasi IHK (M-to-M)",
+        "unit": "%",
+        "category": "makro",
+        "updated_at": updated_at,
+        "calendar": "calendar",
+    }
+    items.append(
+        (
+            meta_mtm,
+            sorted(monthly.items()),
+            "BPS | Inflasi Bulanan (M-to-M) nasional",
+        )
+    )
+    _write_series(db_path or default_db_path(), items, mode="upsert")
+    return {
+        "source": "BPS Web API",
+        "series": len(items),
+        "observations": sum(len(points) for _, points, _ in items),
+        "from": min(monthly).isoformat(),
+        "to": max(monthly).isoformat(),
+        "yoy_observations": len(yoy),
+    }
+
+
 def _date_arg(value: str) -> date:
     try:
         return date.fromisoformat(value)
@@ -1709,6 +1832,9 @@ def main(argv: list[str] | None = None) -> int:
     trends.add_argument("--geo", default="ID")
     trends.add_argument("--start", type=_date_arg, default=None)
     trends.add_argument("--end", type=_date_arg, default=None)
+    bps = subparsers.add_parser("bps", help="Fetch national inflation from BPS Web API")
+    bps.add_argument("--db", type=Path, default=default_db_path())
+    bps.add_argument("--start-year", type=int, default=2016)
     financials = subparsers.add_parser(
         "financials",
         help="Ambil pendapatan dan laba bersih kuartalan emiten dari IDNFinancials",
@@ -1750,6 +1876,8 @@ def main(argv: list[str] | None = None) -> int:
                 start_date=args.start,
                 end_date=args.end,
             )
+        elif args.command == "bps":
+            summary = ingest_bps(args.db, start_year=args.start_year)
         elif args.command == "financials":
             tickers = (
                 [item.strip() for item in args.tickers.split(",") if item.strip()]

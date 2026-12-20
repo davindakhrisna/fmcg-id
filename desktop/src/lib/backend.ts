@@ -201,10 +201,14 @@ export async function ingestSkuWatchlist(): Promise<Record<string, unknown>> {
 	return invoke<Record<string, unknown>>("ingest_sku_watchlist");
 }
 
-export async function runDataIngest(task: "pihps" | "trends" | "yahoo" | "financials"): Promise<DataIngestResult> {
+export async function runDataIngest(task: "pihps" | "trends" | "yahoo" | "financials" | "bps"): Promise<DataIngestResult> {
 	return invoke<DataIngestResult>("run_data_ingest", { task });
 }
 
 export async function importCsvData(request: CsvImportInput): Promise<DataIngestResult> {
 	return invoke<DataIngestResult>("import_csv_data", { request });
+}
+
+export async function pullRemoteSkuWatchlist(): Promise<{ added: number; total: number }> {
+	return invoke<{ added: number; total: number }>("pull_remote_sku_watchlist");
 }

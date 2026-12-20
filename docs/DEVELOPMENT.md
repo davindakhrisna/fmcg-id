@@ -84,6 +84,10 @@ The web preview uses `desktop/public/dashboard.json` and Vite's `/api` proxy to 
 | `scripts/` | Cross-platform dev runner, build scripts, snapshot push, release helpers |
 | `docs/` | English development and maintenance documentation |
 
+## Automatic startup refresh
+
+On every desktop launch after local data migration, the Tauri app runs the startup pipeline: PIHPS, Google Trends, Yahoo Finance, IDNFinancials, and BPS inflation when the BPS key is saved; reloads local data; runs TimesFM forecast; pulls remote SKU watchlist changes; and pushes a compact snapshot when Cloudflare is configured. Progress is shown in a non-blocking banner. Web preview skips this pipeline.
+
 ## Frontend loading behavior
 
 - The initial shell shows the top bar and a ruled price-workspace skeleton while the local snapshot loads.

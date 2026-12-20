@@ -1,7 +1,7 @@
 import { and, desc, eq, gte, lte, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { type Context, Hono } from "hono";
-import { forecasts, observations, series, syncMeta } from "./db/schema";
+import { forecasts, observations, series, skuWatchlist, syncMeta } from "./db/schema";
 import { type AuthInfo, authenticateAccessToken } from "./oauth";
 import { readLimitedBody } from "./security";
 import type { Env } from "./types";
@@ -165,6 +165,45 @@ const TOOL_DEFINITIONS = [
 			destructiveHint: false,
 			openWorldHint: false,
 		},
+	},
+	{
+		name: "get_sku_watchlist",
+		description: "List the synced SKU watchlist for lens C, including series id, title, unit, URL, and category.",
+		inputSchema: { type: "object", properties: {}, additionalProperties: false },
+		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+	},
+	{
+		name: "remove_sku_watchlist_item",
+		description: "Remove an item from the synced SKU watchlist by series_id.",
+		inputSchema: {
+			type: "object",
+			properties: { series_id: { type: "string" } },
+			required: ["series_id"],
+			additionalProperties: false,
+		},
+		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+	},
+	{
+		name: "reset_sku_watchlist",
+		description: "Remove all items from the synced SKU watchlist. The desktop app reseeds defaults if the local list becomes empty.",
+		inputSchema: { type: "object", properties: {}, additionalProperties: false },
+		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+	},
+	{
+		name: "add_sku_watchlist_item",
+		description: "Add a product URL to the synced SKU watchlist. The desktop app merges it on next startup or sync. Categories: makanan & minuman, kecantikan, kesehatan, ibu & bayi. Units: IDR/pcs, IDR/botol, IDR/pack, IDR/karton, IDR/kg, IDR/liter.",
+		inputSchema: {
+			type: "object",
+			properties: {
+				title: { type: "string", description: "Product name" },
+				url: { type: "string", description: "Public product page URL" },
+				unit: { type: "string" },
+				category: { type: "string" },
+			},
+			required: ["title", "url", "unit", "category"],
+			additionalProperties: false,
+		},
+		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 	},
 ] as const;
 
@@ -435,6 +474,73 @@ async function runTool(
 			});
 		}
 
+		case "get_sku_watchlist": {
+			if (!generation) return toolResult({ items: [] });
+			const rows = await db
+				.select()
+				.from(skuWatchlist)
+				.where(eq(skuWatchlist.generation, generation));
+			return toolResult({
+				items: rows.map((row) => ({
+					series_id: row.seriesId,
+					title: row.title,
+					unit: row.unit,
+					url: row.url,
+					category: row.category,
+				})),
+			});
+		}
+		case "add_sku_watchlist_item": {
+			if (!generation) return toolError("No synced snapshot yet. Push a snapshot from the desktop app first.");
+			const title = typeof args.title === "string" ? args.title.trim() : "";
+			const url = typeof args.url === "string" ? args.url.trim() : "";
+			const unit = typeof args.unit === "string" ? args.unit.trim() : "";
+			const category = typeof args.category === "string" ? args.category.trim() : "";
+			if (!title || title.length > 160) return toolError("title is required and must be at most 160 characters");
+			if (!/^https?:\/\/\S+$/i.test(url) || url.length > 1000) return toolError("url must start with http:// or https://");
+			const units = ["IDR/pcs", "IDR/botol", "IDR/pack", "IDR/karton", "IDR/kg", "IDR/liter"];
+			if (!units.includes(unit)) return toolError("unsupported unit");
+			const categories = ["makanan & minuman", "kecantikan", "kesehatan", "ibu & bayi"];
+			if (!categories.includes(category)) return toolError("unsupported category");
+			const existing = await db
+				.select()
+				.from(skuWatchlist)
+				.where(eq(skuWatchlist.generation, generation));
+			if (existing.length >= 100) return toolError("SKU watchlist allows at most 100 items");
+			if (existing.some((row) => row.url === url)) return toolError("product URL already exists in watchlist");
+			const base = "c:sku:" + (title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "sku").slice(0, 48);
+			let seriesId = base;
+			let suffix = 2;
+			while (existing.some((row) => row.seriesId === seriesId)) {
+				seriesId = `${base}-${suffix}`;
+				suffix += 1;
+			}
+			const item = { seriesId, title, unit, url, category };
+			await db.insert(skuWatchlist).values({ generation, ...item });
+			return toolResult({
+				series_id: item.seriesId,
+				title: item.title,
+				unit: item.unit,
+				url: item.url,
+				category: item.category,
+				count: existing.length + 1,
+			});
+		}
+		case "remove_sku_watchlist_item": {
+			if (!generation) return toolError("No synced snapshot yet.");
+			const seriesId = typeof args.series_id === "string" ? args.series_id.trim() : "";
+			if (!seriesId) return toolError("series_id is required");
+			const existing = await db.select().from(skuWatchlist).where(eq(skuWatchlist.generation, generation));
+			if (!existing.some((row) => row.seriesId === seriesId)) return toolError("SKU not found in watchlist");
+			await db.delete(skuWatchlist).where(and(eq(skuWatchlist.generation, generation), eq(skuWatchlist.seriesId, seriesId)));
+			return toolResult({ removed: seriesId, remaining: existing.length - 1 });
+		}
+		case "reset_sku_watchlist": {
+			if (!generation) return toolError("No synced snapshot yet.");
+			const existing = await db.select().from(skuWatchlist).where(eq(skuWatchlist.generation, generation));
+			await db.delete(skuWatchlist).where(eq(skuWatchlist.generation, generation));
+			return toolResult({ removed: existing.length, remaining: 0 });
+		}
 		default:
 			throw new Error(`Unhandled tool: ${name}`);
 	}

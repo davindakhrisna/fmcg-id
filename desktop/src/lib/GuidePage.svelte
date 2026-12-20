@@ -316,9 +316,10 @@ async function openUrl(url: string) {
 
 <style>
 	.guide-page {
-		max-width: 1080px;
+		width: 100%;
+		max-width: 1360px;
 		margin: 0 auto;
-		padding: 24px 32px 48px;
+		padding: 28px 36px 52px;
 		display: flex;
 		flex-direction: column;
 		gap: 0;

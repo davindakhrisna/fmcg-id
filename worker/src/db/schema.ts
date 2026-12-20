@@ -142,3 +142,16 @@ export const rateLimits = sqliteTable("rate_limits", {
 	windowStart: integer("window_start").notNull(),
 	hits: integer("hits").notNull(),
 });
+
+export const skuWatchlist = sqliteTable(
+	"sku_watchlist",
+	{
+		generation: text("generation").notNull(),
+		seriesId: text("series_id").notNull(),
+		title: text("title").notNull(),
+		unit: text("unit").notNull(),
+		url: text("url").notNull(),
+		category: text("category").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.generation, table.seriesId] })],
+);

@@ -47,11 +47,20 @@ export interface ForecastInput extends Record<QuantileKey, number> {
 	generated_at: string;
 }
 
+export interface SkuWatchlistInput {
+	series_id: string;
+	title: string;
+	unit: string;
+	url: string;
+	category: string;
+}
+
 export interface SyncStartInput {
 	snapshot_version: 1;
 	generated_at: string;
 	desktop_id: string;
 	series: SeriesInput[];
+	sku_watchlist?: SkuWatchlistInput[];
 	counts: {
 		observations: number;
 		forecasts: number;
@@ -189,11 +198,31 @@ export function parseStartPayload(raw: unknown): SyncStartInput {
 		};
 	});
 
+	const rawWatchlist = raw.sku_watchlist ?? [];
+	if (!Array.isArray(rawWatchlist)) fail("sku_watchlist must be an array");
+	if (rawWatchlist.length > 100) fail("too many sku_watchlist items (max 100)");
+	const watchlistIds = new Set<string>();
+	const sku_watchlist: SkuWatchlistInput[] = rawWatchlist.map((item, index) => {
+		const label = `sku_watchlist[${index}]`;
+		if (!isRecord(item)) fail(`${label} must be an object`);
+		const id = boundedString(item.series_id, `${label}.series_id`, 81);
+		if (!id.startsWith("c:sku:") || watchlistIds.has(id)) fail(`${label}.series_id is invalid or duplicate`);
+		watchlistIds.add(id);
+		return {
+			series_id: id,
+			title: boundedString(item.title, `${label}.title`),
+			unit: boundedString(item.unit, `${label}.unit`, 80),
+			url: boundedString(item.url, `${label}.url`, 1000),
+			category: boundedString(item.category, `${label}.category`, 200),
+		};
+	});
+
 	return {
 		snapshot_version: 1,
 		generated_at: generatedAt,
 		desktop_id: desktopId,
 		series,
+		sku_watchlist,
 		counts: { observations: observationsCount, forecasts: forecastsCount },
 	};
 }

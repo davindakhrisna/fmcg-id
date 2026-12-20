@@ -53,7 +53,7 @@ const messages: Record<Locale, Record<string, string>> = {
 		"settings.languageValue": "Indonesia",
 		"settings.bpsTitle": "BPS Web API key",
 		"settings.bpsSubtitle":
-			"Key gratis untuk konektor data resmi BPS (IPR, Survei Konsumen, inflasi) di masa berikutnya.",
+			"Key gratis untuk menarik data inflasi resmi BPS otomatis setiap aplikasi dibuka.",
 		"settings.bpsSaved": "Tersimpan",
 		"settings.bpsMissing": "Belum diisi",
 		"settings.bpsLabel": "BPS API key",
@@ -68,7 +68,7 @@ const messages: Record<Locale, Record<string, string>> = {
 		"settings.bpsSaveFailed": "Gagal menyimpan BPS key: {message}",
 		"settings.bpsClearFailed": "Gagal menghapus BPS key: {message}",
 		"settings.bpsHint":
-			"Key disimpan di config.json lokal dengan mode 0600 di Unix dan tidak dikirim ke Cloudflare. Konektor ingest BPS otomatis belum memakai key ini; gunakan CSV resmi sementara.",
+			"Key disimpan di config.json lokal dengan mode 0600 di Unix dan tidak dikirim ke Cloudflare. Saat aplikasi dibuka, key dipakai untuk menarik data inflasi dari BPS Web API.",
 		"settings.bpsPreviewHint":
 			"BPS API key dapat disimpan di aplikasi desktop Tauri.",
 		"settings.runtimePreviewHint":
@@ -470,6 +470,15 @@ const messages: Record<Locale, Record<string, string>> = {
 		"data.csvImporting": "Mengimpor...",
 		"data.csvDone": "Impor selesai: {observations} observasi untuk {seriesId}.",
 		"data.csvNeedFile": "Pilih file CSV terlebih dahulu.",
+		"common.close": "Tutup",
+		"startup.ingesting": "Memperbarui data {task}...",
+		"startup.forecast": "Menjalankan forecast...",
+		"startup.push": "Mengirim snapshot ke cloud...",
+		"startup.done": "Data, forecast, dan snapshot sudah diperbarui.",
+		"startup.partial": "Sebagian proses gagal ({count}).",
+		"startup.error": "Detail: {message}",
+		"data.bpsTitle": "Inflasi BPS",
+		"data.bpsBody": "Menarik inflasi bulanan nasional dari BPS Web API jika BPS key sudah disimpan di Pengaturan.",
 	},
 	en: {
 		"app.title": "Open FMCG: Market Lens",
@@ -521,7 +530,7 @@ const messages: Record<Locale, Record<string, string>> = {
 		"settings.languageValue": "English",
 		"settings.bpsTitle": "BPS Web API key",
 		"settings.bpsSubtitle":
-			"Free key for official BPS data connectors (IPR, Consumer Confidence, inflation) in the next step.",
+			"Free key to fetch official BPS inflation automatically every time the app opens.",
 		"settings.bpsSaved": "Saved",
 		"settings.bpsMissing": "Not set",
 		"settings.bpsLabel": "BPS API key",
@@ -536,7 +545,7 @@ const messages: Record<Locale, Record<string, string>> = {
 		"settings.bpsSaveFailed": "Failed to save BPS key: {message}",
 		"settings.bpsClearFailed": "Failed to clear BPS key: {message}",
 		"settings.bpsHint":
-			"The key is stored in local config.json with 0600 mode on Unix and is not sent to Cloudflare. The automatic BPS ingest connector does not consume this key yet; use official CSV in the meantime.",
+			"The key is stored in local config.json with 0600 mode on Unix and is not sent to Cloudflare. On app launch, the key fetches inflation data from BPS Web API.",
 		"settings.bpsPreviewHint":
 			"BPS API key can be saved in the Tauri desktop app.",
 		"settings.runtimePreviewHint":
@@ -939,6 +948,15 @@ const messages: Record<Locale, Record<string, string>> = {
 		"data.csvImporting": "Importing...",
 		"data.csvDone": "Import complete: {observations} observations for {seriesId}.",
 		"data.csvNeedFile": "Select a CSV file first.",
+		"common.close": "Close",
+		"startup.ingesting": "Refreshing {task} data...",
+		"startup.forecast": "Running forecast...",
+		"startup.push": "Pushing snapshot to cloud...",
+		"startup.done": "Data, forecast, and snapshot refreshed.",
+		"startup.partial": "Some steps failed ({count}).",
+		"startup.error": "Details: {message}",
+		"data.bpsTitle": "BPS inflation",
+		"data.bpsBody": "Fetch national monthly inflation from BPS Web API when the BPS key is saved in Settings.",
 	},
 };
 

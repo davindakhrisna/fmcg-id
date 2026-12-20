@@ -979,134 +979,14 @@ async function copyValue(field: string, value: string | null | undefined) {
 		{/if}
 	</section>
 
-	<section class="settings-panel" aria-labelledby="sku-panel-title">
-		<div class="section-head compact">
-			<div>
-				<h2 id="sku-panel-title">{t(locale, "sku.title")}</h2>
-				<p class="hint">{t(locale, "sku.subtitle")}</p>
-			</div>
-			<div class="panel-actions">
-				<button
-					type="button"
-					class="btn primary"
-					disabled={!isTauri || skuBusy || skuItems.length === 0}
-					onclick={() => void handleIngestSku()}
-				>
-					{skuBusy ? t(locale, "sku.fetching") : t(locale, "sku.fetch")}
-				</button>
-				<button
-					type="button"
-					class="btn ghost"
-					disabled={!isTauri || skuBusy}
-					onclick={() => (skuConfirmReset = true)}
-				>
-					{t(locale, "sku.reset")}
-				</button>
-			</div>
-		</div>
-		{#if !isTauri}
-			<p class="hint">{t(locale, "sku.previewHint")}</p>
-		{/if}
-		{#if skuPath}
-			<p class="path-note mono">{t(locale, "sku.path")}: {skuPath}</p>
-		{/if}
-		<form class="sku-form" onsubmit={handleAddSku}>
-			<label>
-				<span>{t(locale, "sku.name")}</span>
-				<input
-					type="text"
-					placeholder={t(locale, "sku.namePlaceholder")}
-					bind:value={skuTitle}
-					disabled={!isTauri || skuBusy}
-				/>
-			</label>
-			<label class="wide">
-				<span>{t(locale, "sku.url")}</span>
-				<input
-					type="text"
-					placeholder={t(locale, "sku.urlPlaceholder")}
-					bind:value={skuUrl}
-					disabled={!isTauri || skuBusy}
-				/>
-			</label>
-			<label>
-				<span>{t(locale, "sku.unit")}</span>
-				<Select
-					value={skuUnit}
-					options={skuUnitOptions}
-					ariaLabel={t(locale, "sku.unit")}
-					disabled={!isTauri || skuBusy}
-					onChange={(value) => (skuUnit = value)}
-				/>
-			</label>
-			<label>
-				<span>{t(locale, "sku.category")}</span>
-				<Select
-					value={skuCategory}
-					options={skuCategoryOptions}
-					ariaLabel={t(locale, "sku.category")}
-					disabled={!isTauri || skuBusy}
-					onChange={(value) => (skuCategory = value)}
-				/>
-			</label>
-			<button
-				type="submit"
-				class="btn primary"
-				disabled={!isTauri || skuBusy || !skuTitle.trim() || !skuUrl.trim()}
-			>
-				{skuBusy ? t(locale, "sku.adding") : t(locale, "sku.add")}
-			</button>
-		</form>
-		{#if skuConfirmReset}
-			<div class="confirm-bar">
-				<p>{t(locale, "sku.resetConfirm")}</p>
-				<div class="confirm-actions">
-					<button type="button" class="btn ghost danger" onclick={() => void handleResetSku()}>
-						{t(locale, "sku.reset")}
-					</button>
-					<button type="button" class="btn ghost" onclick={() => (skuConfirmReset = false)}>
-						{t(locale, "common.cancel")}
-					</button>
-				</div>
-			</div>
-		{/if}
-		{#if skuItems.length === 0}
-			<p class="hint">{t(locale, "sku.empty")}</p>
-		{:else}
-			<div class="sku-list">
-				{#each skuItems as item (item.series_id)}
-					<div class="sku-row">
-						<div class="sku-main">
-							<strong>{item.title}</strong>
-							<span class="mono">{categoryLabel(item.category, locale)} | {item.unit}</span>
-							<span class="mono sku-url">{item.url}</span>
-						</div>
-						<button
-							type="button"
-							class="micro-btn"
-							disabled={!isTauri || skuBusy}
-							onclick={() => void handleRemoveSku(item.series_id)}
-						>
-							{t(locale, "sku.delete")}
-						</button>
-					</div>
-				{/each}
-			</div>
-		{/if}
-		{#if skuNotice}
-			<p class="notice" role="status">{skuNotice}</p>
-		{/if}
-		{#if skuError}
-			<p class="error" role="alert">{skuError}</p>
-		{/if}
-	</section>
-</div>
+
 
 <style>
 	.settings-page {
-		max-width: 1180px;
+		width: 100%;
+		max-width: 1520px;
 		margin: 0 auto;
-		padding: 24px 32px 40px;
+		padding: 28px 36px 48px;
 		display: flex;
 		flex-direction: column;
 		gap: 20px;
@@ -1155,7 +1035,8 @@ async function copyValue(field: string, value: string | null | undefined) {
 
 	.settings-grid {
 		display: grid;
-		grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+		grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+		gap: 0 36px;
 		border-top: 1px solid var(--line);
 		border-bottom: 1px solid var(--line);
 	}
@@ -1645,6 +1526,8 @@ async function copyValue(field: string, value: string | null | undefined) {
 		display: flex;
 		flex-direction: column;
 		border-top: 1px solid var(--line);
+		max-height: 640px;
+		overflow-y: auto;
 	}
 
 	.sku-row {
@@ -1688,3 +1571,5 @@ async function copyValue(field: string, value: string | null | undefined) {
 	}
 
 </style>
+
+</div>

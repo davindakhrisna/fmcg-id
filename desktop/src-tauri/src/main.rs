@@ -514,12 +514,18 @@ fn compact_bundle_for_cloud(bundle: DataBundle) -> DataBundle {
     }
 }
 
-fn build_start_payload(bundle: &DataBundle, desktop_id: &str, generated_at: &str) -> Value {
+fn build_start_payload(
+    bundle: &DataBundle,
+    desktop_id: &str,
+    generated_at: &str,
+    sku_watchlist: &[maintenance::SkuWatchlistItem],
+) -> Value {
     json!({
         "snapshot_version": 1,
         "generated_at": generated_at,
         "desktop_id": desktop_id,
         "series": bundle.series,
+        "sku_watchlist": sku_watchlist,
         "counts": {
             "observations": bundle.observations.len(),
             "forecasts": bundle.forecasts.len(),
@@ -1259,7 +1265,12 @@ async fn push_snapshot() -> Result<Value, String> {
             query_bundle(&conn)?
         });
         let agent = ureq::builder().timeout(PUSH_TIMEOUT).build();
-        let start_payload = build_start_payload(&bundle, &desktop_id(), &utc_now_iso());
+        let start_payload = build_start_payload(
+            &bundle,
+            &desktop_id(),
+            &utc_now_iso(),
+            &maintenance::sku_watchlist_snapshot_items(),
+        );
         let started = post_json(
             &agent,
             &format!("{base_url}/api/sync/start"),
@@ -1650,7 +1661,8 @@ fn main() {
             maintenance::reset_sku_watchlist,
             maintenance::ingest_sku_watchlist,
             maintenance::run_data_ingest,
-            maintenance::import_csv_data
+            maintenance::import_csv_data,
+            maintenance::pull_remote_sku_watchlist
         ])
         .run(tauri::generate_context!())
         .expect("error while running Open FMCG desktop");
@@ -1840,7 +1852,7 @@ mod tests {
     fn start_payload_matches_worker_contract() {
         let conn = sample_connection();
         let bundle = query_bundle(&conn).expect("query bundle");
-        let payload = build_start_payload(&bundle, "desktop-test", "2026-12-19T17:00:00Z");
+        let payload = build_start_payload(&bundle, "desktop-test", "2026-12-19T17:00:00Z", &[]);
         assert_eq!(payload["snapshot_version"], 1);
         assert_eq!(payload["desktop_id"], "desktop-test");
         assert_eq!(payload["generated_at"], "2026-12-19T17:00:00Z");

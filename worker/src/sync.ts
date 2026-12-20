@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import { drizzle } from "drizzle-orm/d1";
 import { Hono } from "hono";
-import { oauthTokens, series, syncMeta, syncSessions } from "./db/schema";
+import { oauthTokens, series, skuWatchlist, syncMeta, syncSessions } from "./db/schema";
 import {
 	clientIp,
 	randomToken,
@@ -129,6 +129,20 @@ syncRoutes.post("/sync/start", async (c) => {
 				status: "uploading",
 			}),
 		];
+		for (const chunk of chunked(input.sku_watchlist ?? [], 10)) {
+			statements.push(
+				db.insert(skuWatchlist).values(
+					chunk.map((item) => ({
+						generation,
+						seriesId: item.series_id,
+						title: item.title,
+						unit: item.unit,
+						url: item.url,
+						category: item.category,
+					})),
+				),
+			);
+		}
 		for (const chunk of chunked(input.series, 10)) {
 			statements.push(
 				db.insert(series).values(
@@ -506,6 +520,27 @@ syncRoutes.post("/sync/abort", async (c) => {
 			),
 		);
 	return c.json({ ok: true });
+});
+
+syncRoutes.get("/sku-watchlist", async (c) => {
+	if (!c.env.SYNC_TOKEN) return c.json({ error: "server_misconfigured" }, 500);
+	if (!(await requireSyncAuth(c))) return c.json({ error: "unauthorized" }, 401);
+	const db = drizzle(c.env.DB);
+	const [meta] = await db.select().from(syncMeta).where(eq(syncMeta.id, 1)).limit(1);
+	if (!meta) return c.json({ items: [] });
+	const rows = await db
+		.select()
+		.from(skuWatchlist)
+		.where(eq(skuWatchlist.generation, meta.activeGeneration));
+	return c.json({
+		items: rows.map((row) => ({
+			series_id: row.seriesId,
+			title: row.title,
+			unit: row.unit,
+			url: row.url,
+			category: row.category,
+		})),
+	});
 });
 
 syncRoutes.post("/tokens/revoke-all", async (c) => {

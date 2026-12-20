@@ -10,7 +10,9 @@ import {
 	loadAppInfo,
 	loadDashboard,
 	provisionCloudWorker,
+	pullRemoteSkuWatchlist,
 	pushSnapshotToCloud,
+	runDataIngest,
 	redeployCloudWorker,
 	runForecastSidecar,
 	saveExportFile,
@@ -68,6 +70,11 @@ let cloud = $state<CloudStatus | null>(null);
 let cloudSetupResult = $state<CloudSetupResult | null>(null);
 let activeView = $state<AppView>("terminal");
 let heatmapOpen = $state(false);
+let startupRunning = $state(false);
+let startupStage = $state<string | null>(null);
+let startupNotice = $state<string | null>(null);
+let startupError = $state<string | null>(null);
+let startupStarted = false;
 let activeLens = $state<Lens>("A");
 let selectedId = $state<string>(LENS_META.A.defaultSeries);
 let busy = $state<"forecast" | "push" | "model" | "cloud" | null>(null);
@@ -372,6 +379,68 @@ async function handleSeriesExport(kind: "observations" | "forecast") {
 
 let cloudRequestId = 0;
 
+async function runStartupPipeline() {
+	if (startupRunning) return;
+	startupRunning = true;
+	startupNotice = null;
+	startupError = null;
+	const failures: string[] = [];
+	try {
+		const tasks: Array<"pihps" | "trends" | "yahoo" | "financials" | "bps"> = [
+			"pihps",
+			"trends",
+			"yahoo",
+			"financials",
+		];
+		if (appInfo?.bps_key_saved) tasks.push("bps");
+		for (const task of tasks) {
+			startupStage = tr("startup.ingesting", { task: task.toUpperCase() });
+			try {
+				await runDataIngest(task);
+			} catch (error) {
+				failures.push(`${task}: ${messageOf(error)}`);
+			}
+		}
+		dashboard = await loadDashboard();
+		if (appInfo?.cloud_configured) {
+			try {
+				await pullRemoteSkuWatchlist();
+			} catch (error) {
+				failures.push(`watchlist: ${messageOf(error)}`);
+			}
+		}
+		startupStage = tr("startup.forecast");
+		try {
+			await runForecastSidecar();
+		} catch (error) {
+			failures.push(`forecast: ${messageOf(error)}`);
+		}
+		dashboard = await loadDashboard();
+		if (appInfo?.cloud_configured) {
+			startupStage = tr("startup.push");
+			try {
+				await pushSnapshotToCloud();
+			} catch (error) {
+				failures.push(`push: ${messageOf(error)}`);
+			}
+		}
+		if (failures.length > 0) {
+			startupNotice = tr("startup.partial", { count: failures.length });
+			startupError = tr("startup.error", {
+				message: failures.slice(0, 3).join(" | "),
+			});
+		} else {
+			startupNotice = tr("startup.done");
+		}
+	} catch (error) {
+		startupError = messageOf(error);
+	} finally {
+		startupRunning = false;
+		startupStage = null;
+		void refreshCloud();
+	}
+}
+
 async function refreshCloud() {
 	const requestId = ++cloudRequestId;
 	const status = await fetchCloudStatus();
@@ -412,6 +481,10 @@ async function bootstrap() {
 		loading = false;
 	}
 	void refreshCloud();
+	if (isTauriRuntime && !startupStarted) {
+		startupStarted = true;
+		void runStartupPipeline();
+	}
 }
 
 onMount(() => {
@@ -688,6 +761,29 @@ async function handleDisconnectCloud() {
 			</div>
 		</div>
 	</header>
+
+	{#if startupRunning || startupNotice || startupError}
+		<div class={["startup-banner", { error: Boolean(startupError) }]} role="status" aria-live="polite">
+			<span class="startup-label mono">
+				{startupRunning ? startupStage : startupNotice}
+			</span>
+			{#if startupError}
+				<span class="startup-error mono">{startupError}</span>
+			{/if}
+			{#if !startupRunning}
+				<button
+					type="button"
+					class="micro-btn"
+					onclick={() => {
+						startupNotice = null;
+						startupError = null;
+					}}
+				>
+					{tr("common.close")}
+				</button>
+			{/if}
+		</div>
+	{/if}
 
 	<main
 		class={[
@@ -1276,6 +1372,29 @@ async function handleDisconnectCloud() {
 	.cloud-status.unconfigured {
 		border-color: var(--line);
 		color: var(--muted);
+	}
+
+	.startup-banner {
+		flex: none;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 14px;
+		padding: 6px 20px;
+		border-bottom: 1px solid var(--line);
+		border-left: 2px solid var(--amber);
+		background: var(--surface);
+		font-size: 11px;
+		color: var(--text-2);
+	}
+
+	.startup-banner.error {
+		border-left-color: var(--orange);
+	}
+
+	.startup-error {
+		color: var(--orange);
+		overflow-wrap: anywhere;
 	}
 
 	.workspace {
