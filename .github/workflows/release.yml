@@ -46,8 +46,28 @@ jobs:
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
           fi
 
+  accuracy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Sync sidecar environment
+        run: uv sync --project sidecar --group dev
+      - name: Cache TimesFM model
+        uses: actions/cache@v4
+        with:
+          path: .cache/models
+          key: timesfm3-mixed-int8-c128-h64-5e928550
+      - name: Download and verify TimesFM model
+        run: uv run --project sidecar open-fmcg-sidecar fetch-model
+      - name: Run TimesFM accuracy gate
+        env:
+          OPEN_FMCG_REQUIRE_REAL_MODEL: "1"
+        run: uv run --project sidecar pytest -q sidecar/tests/test_model_accuracy.py sidecar/tests/test_model.py
+
   build:
-    needs: meta
+    needs: [meta, accuracy]
     strategy:
       fail-fast: false
       matrix:
@@ -131,11 +151,11 @@ jobs:
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           if (-not $env:WINDOWS_CERTIFICATE) {
-            Write-Host "WINDOWS_CERTIFICATE secret kosong; build Windows tetap unsigned."
+            Write-Host "WINDOWS_CERTIFICATE secret is empty; building Windows unsigned."
             exit 0
           }
           if (-not $env:WINDOWS_CERTIFICATE_PASSWORD) {
-            throw "WINDOWS_CERTIFICATE_PASSWORD wajib diisi saat WINDOWS_CERTIFICATE tersedia."
+            throw "WINDOWS_CERTIFICATE_PASSWORD is required when WINDOWS_CERTIFICATE is set."
           }
           $pfx = Join-Path $env:RUNNER_TEMP "open-fmcg-signing.pfx"
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
@@ -158,10 +178,10 @@ jobs:
         run: |
           if [[ -z "$APPLE_CERTIFICATE" || -z "$APPLE_CERTIFICATE_PASSWORD" ]]; then
             if [[ -n "$APPLE_CERTIFICATE$APPLE_CERTIFICATE_PASSWORD" ]]; then
-              echo "APPLE_CERTIFICATE dan APPLE_CERTIFICATE_PASSWORD harus diisi bersamaan." >&2
+              echo "APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD must be set together." >&2
               exit 1
             fi
-            echo "Apple signing secrets kosong; build macOS unsigned."
+            echo "Apple signing secrets are empty; building macOS unsigned."
             unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
           else
             if [[ -z "$APPLE_SIGNING_IDENTITY" ]]; then unset APPLE_SIGNING_IDENTITY; fi

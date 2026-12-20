@@ -7,7 +7,7 @@ Open FMCG uses Cloudflare Workers and Cloudflare D1 for its optional serverless 
 - **Cloudflare Workers**: one Worker named `open-fmcg` serves:
   - sync API under `/api/*`
   - OAuth 2.1 endpoints under `/oauth/*` and `/.well-known/*`
-  - read-only MCP Streamable HTTP at `/mcp`
+  - MCP Streamable HTTP at `/mcp` (snapshot reads plus SKU watchlist management)
   - status endpoint at `/api/status`
 - **Cloudflare D1**: SQLite-compatible database bound as `DB`, accessed through Drizzle ORM (`drizzle-orm/d1`).
 - **Cloudflare Cron Triggers**: daily cleanup at `0 3 * * *`, implemented by the Worker `scheduled` handler.
@@ -21,6 +21,7 @@ No R2, KV, Queues, Durable Objects, Pages, or Workers AI bindings are used.
 - `sync_meta`: active generation, sync timestamps, counts, model metadata
 - `sync_sessions`: in-progress chunked uploads
 - `series`, `observations`, `forecasts`: compact read-only cloud snapshot
+- `sku_watchlist`: synced SKU watchlist items managed from the desktop app or MCP
 - `oauth_clients`, `oauth_codes`, `oauth_tokens`: dynamic client registration and OAuth state
 - `rate_limits`: login and registration throttling
 
@@ -34,6 +35,8 @@ The desktop app pushes a compact snapshot, not the full DuckDB database:
 - full monthly and quarterly history
 - latest forecasts
 - limits: 300 series, 15,000 observations, 4,000 forecast points
+
+MCP tools: `list_series`, `get_series`, `get_forecast`, `get_sync_status`, `get_sku_watchlist`, `add_sku_watchlist_item`, `remove_sku_watchlist_item`, and `reset_sku_watchlist`. Read tools inspect the snapshot; SKU tools update the synced watchlist without touching local DuckDB or triggering ingestion. MCP OAuth uses dynamic client registration, PKCE S256, short-lived access tokens, rotating refresh tokens, and a 30-day session family.
 
 Upload protocol:
 

@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 use tauri::Manager;
 
 const DEFAULT_MODEL_FILENAME: &str = "timesfm3-mixed_int8_16of20-c128-h64.onnx";
+const SEED_DASHBOARD: &str = include_str!("../../../data/seed-dashboard.json");
 const EXPECTED_MODEL_SIZE: u64 = 533_522_942;
 const EXPECTED_MODEL_SHA256: &str =
     "5e928550a1782478ab5af575a247c18a3444dc9d71743f91f9fb3ff27d59353e";
@@ -45,6 +46,7 @@ struct ModelCheckCache {
 static MODEL_CHECK_CACHE: Mutex<Option<ModelCheckCache>> = Mutex::new(None);
 static SESSION_API_TOKEN: Mutex<Option<String>> = Mutex::new(None);
 static MODEL_DOWNLOADING: AtomicBool = AtomicBool::new(false);
+static ACTIVE_CHILDREN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 struct BusyGuard(&'static AtomicBool);
 
@@ -226,8 +228,10 @@ fn should_use_linux_x11_backend(
 ) -> bool {
     let has_wayland = wayland_display.is_some_and(|value| !value.trim().is_empty());
     let has_x11 = x11_display.is_some_and(|value| !value.trim().is_empty());
-    let explicit = gdk_backend.is_some_and(|value| !value.trim().is_empty());
-    has_wayland && has_x11 && !explicit
+    let already_x11 = gdk_backend
+        .map(str::trim)
+        .is_some_and(|value| value.eq_ignore_ascii_case("x11"));
+    has_wayland && has_x11 && !already_x11
 }
 
 fn configure_linux_display_backend() {
@@ -239,7 +243,8 @@ fn configure_linux_display_backend() {
         if should_use_linux_x11_backend(wayland.as_deref(), x11.as_deref(), gdk.as_deref()) {
             // WebKitGTK on native Wayland can report a negative device scale factor
             // on compositors such as Hyprland, collapsing the layout to zero width.
-            // XWayland keeps the viewport correct whenever an X11 display is present.
+            // Sessions often export GDK_BACKEND=wayland,x11,* which selects Wayland first,
+            // so prefer XWayland whenever an X11 display is available.
             std::env::set_var("GDK_BACKEND", "x11");
         }
     }
@@ -726,6 +731,50 @@ enum WaitOutcome {
     Failed(String),
 }
 
+fn register_child(pid: u32) {
+    if let Ok(mut children) = ACTIVE_CHILDREN.lock() {
+        children.push(pid);
+    }
+}
+
+fn unregister_child(pid: u32) {
+    if let Ok(mut children) = ACTIVE_CHILDREN.lock() {
+        children.retain(|item| *item != pid);
+    }
+}
+
+fn kill_pid_tree(pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+        libc::kill(pid as i32, libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    {
+        let mut taskkill = Command::new("taskkill");
+        taskkill.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        hide_console(&mut taskkill);
+        let _ = taskkill.status();
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+    }
+}
+
+fn kill_active_children() {
+    let pids = ACTIVE_CHILDREN
+        .lock()
+        .map(|children| children.clone())
+        .unwrap_or_default();
+    for pid in pids {
+        kill_pid_tree(pid);
+    }
+    if let Ok(mut children) = ACTIVE_CHILDREN.lock() {
+        children.clear();
+    }
+}
+
 fn run_with_timeout(mut command: Command, timeout: Duration) -> Result<Output, String> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     hide_console(&mut command);
@@ -734,6 +783,8 @@ fn run_with_timeout(mut command: Command, timeout: Duration) -> Result<Output, S
     let mut child = command
         .spawn()
         .map_err(|error| format!("gagal menjalankan sidecar: {error}"))?;
+    let child_pid = child.id();
+    register_child(child_pid);
     let stdout_handle = child.stdout.take().map(|mut pipe| {
         std::thread::spawn(move || {
             let mut buffer = Vec::new();
@@ -768,6 +819,8 @@ fn run_with_timeout(mut command: Command, timeout: Duration) -> Result<Output, S
             }
         }
     };
+
+    unregister_child(child_pid);
 
     let stdout = stdout_handle
         .and_then(|handle| handle.join().ok())
@@ -920,9 +973,19 @@ async fn bootstrap_data(app: tauri::AppHandle) -> Result<Value, String> {
             }
             DatabaseHealth::Missing => {}
         }
-        let mut command = sidecar_command("init");
-        command.arg("--db").arg(&path).arg("--purge-sample");
-        let output = run_with_timeout(command, SETUP_TIMEOUT)?;
+        let seed_path = path.with_extension(format!("seed-{}.json", std::process::id()));
+        let output_result = (|| -> Result<Output, String> {
+            let mut command = sidecar_command("init");
+            command.arg("--db").arg(&path).arg("--purge-sample");
+            if created {
+                fs::write(&seed_path, SEED_DASHBOARD)
+                    .map_err(|error| format!("gagal menulis seed data: {error}"))?;
+                command.arg("--seed-json").arg(&seed_path);
+            }
+            run_with_timeout(command, SETUP_TIMEOUT)
+        })();
+        let _ = fs::remove_file(&seed_path);
+        let output = output_result?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!("init data gagal: {}", stderr.trim()));
@@ -935,6 +998,7 @@ async fn bootstrap_data(app: tauri::AppHandle) -> Result<Value, String> {
         }
         Ok(json!({
             "created": created,
+            "seeded": created,
             "migrated_version": version,
             "db_path": path.display().to_string(),
             "backup_path": backup_path,
@@ -1196,6 +1260,7 @@ async fn cloud_disconnect() -> Result<(), String> {
         if let Ok(mut guard) = SESSION_API_TOKEN.lock() {
             *guard = None;
         }
+        maintenance::clear_sku_sync_baseline();
         let existing = load_config();
         let config = RuntimeConfig {
             desktop_id: Some(desktop_id()),
@@ -1265,11 +1330,12 @@ async fn push_snapshot() -> Result<Value, String> {
             query_bundle(&conn)?
         });
         let agent = ureq::builder().timeout(PUSH_TIMEOUT).build();
+        let sku_watchlist = maintenance::sku_watchlist_snapshot_items();
         let start_payload = build_start_payload(
             &bundle,
             &desktop_id(),
             &utc_now_iso(),
-            &maintenance::sku_watchlist_snapshot_items(),
+            &sku_watchlist,
         );
         let started = post_json(
             &agent,
@@ -1319,6 +1385,9 @@ async fn push_snapshot() -> Result<Value, String> {
                 &token,
                 &abort_payload,
             );
+        }
+        if upload_result.is_ok() {
+            maintenance::mark_sku_watchlist_synced(&sku_watchlist);
         }
         upload_result
     })
@@ -1609,7 +1678,7 @@ fn save_export(app: tauri::AppHandle, filename: String, content: String) -> Resu
 
 fn main() {
     configure_linux_display_backend();
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .setup(|app| {
             let app_data = app.path().app_data_dir().map_err(|error| {
                 std::io::Error::other(format!("gagal menentukan direktori data aplikasi: {error}"))
@@ -1664,8 +1733,13 @@ fn main() {
             maintenance::import_csv_data,
             maintenance::pull_remote_sku_watchlist
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Open FMCG desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building Open FMCG desktop");
+    app.run(|_app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            kill_active_children();
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1846,6 +1920,29 @@ mod tests {
         assert!(open_url("file:///etc/passwd".to_string()).is_err());
         assert!(open_url("https://example.com/\n".to_string()).is_err());
         assert!(open_url("https://example.com/a\u{0000}b".to_string()).is_err());
+    }
+
+    #[test]
+    fn bundled_seed_dashboard_is_real_and_complete() {
+        let payload: Value = serde_json::from_str(SEED_DASHBOARD).expect("seed dashboard JSON");
+        assert_eq!(payload["snapshot_version"], 1);
+        let series = payload["series"].as_array().expect("seed series");
+        assert!(series.len() >= 60);
+        let lens: std::collections::HashSet<&str> = series
+            .iter()
+            .filter_map(|item| item["lens"].as_str())
+            .collect();
+        assert!(lens.contains("A") && lens.contains("B") && lens.contains("C"));
+        for item in series {
+            let source = item["source"].as_str().unwrap_or_default();
+            assert!(!source.contains("(sample)"));
+            assert!(!source.contains("(seed demo)"));
+        }
+        assert!(series.iter().any(|item| item["id"] == "a:makro:inflasi-ihk"));
+        let observations = payload["observations"].as_array().expect("seed observations");
+        let forecasts = payload["forecasts"].as_array().expect("seed forecasts");
+        assert!(observations.len() > 40_000);
+        assert!(forecasts.len() > 500);
     }
 
     #[test]
@@ -2149,6 +2246,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(!alive, "descendant process {pid} should have been killed");
+        assert!(ACTIVE_CHILDREN
+            .lock()
+            .expect("active children lock")
+            .is_empty());
     }
 
     #[test]
@@ -2160,7 +2261,7 @@ mod tests {
     }
 
     #[test]
-    fn linux_wayland_uses_x11_only_when_available_and_not_overridden() {
+    fn linux_wayland_prefers_x11_when_available() {
         assert!(should_use_linux_x11_backend(
             Some("wayland-1"),
             Some(":0"),
@@ -2176,10 +2277,15 @@ mod tests {
             Some(":0"),
             None
         ));
-        assert!(!should_use_linux_x11_backend(
+        assert!(should_use_linux_x11_backend(
             Some("wayland-1"),
             Some(":0"),
             Some("wayland")
+        ));
+        assert!(should_use_linux_x11_backend(
+            Some("wayland-1"),
+            Some(":0"),
+            Some("wayland,x11,*")
         ));
         assert!(!should_use_linux_x11_backend(
             Some("wayland-1"),

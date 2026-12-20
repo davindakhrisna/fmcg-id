@@ -1,12 +1,12 @@
 # Open FMCG Feature Map
 
-Personal, single-user FMCG Indonesia analytics app: local desktop data hub + local TimesFM forecasting sidecar + Cloudflare Worker read-only MCP mirror for ChatGPT.
+Personal, single-user FMCG Indonesia analytics app: local desktop data hub + local TimesFM forecasting sidecar + Cloudflare Worker MCP mirror for ChatGPT with SKU watchlist management.
 
 ## Runtime
 
 ```text
 Desktop (Tauri v2 + Svelte 5 + ECharts 6)
-  ├─ Rust backend ── reads DuckDB (read-only) ── desktop/data/open-fmcg.duckdb
+  ├─ Rust backend ── reads DuckDB (read-only) ── app data open-fmcg.duckdb
   │      ├─ run_forecast ── uv run open-fmcg-forecast ── TimesFM 3.0 ONNX (CPU, on-demand)
   │      ├─ push_snapshot ── compact snapshot ── HTTPS chunked upload ── Worker
   │      ├─ get_cloud_status ── GET /api/status
@@ -16,12 +16,13 @@ Desktop (Tauri v2 + Svelte 5 + ECharts 6)
 Cloudflare Worker (Hono, D1 + Drizzle, free-tier sized)
   ├─ /api/sync/*       chunked snapshot uploads (Bearer SYNC_TOKEN)
   ├─ /oauth/*          single-user OAuth 2.1: DCR, PKCE S256, refresh families, revoke
-  ├─ /mcp              read-only MCP Streamable HTTP (Bearer access token)
+  ├─ /mcp              MCP Streamable HTTP (snapshot reads + SKU watchlist management)
   └─ scheduled()       daily cleanup of expired sessions/tokens/codes/stale generations
 
 Python sidecar (sidecar/, uv)
   ├─ open-fmcg-forecast     ONNX quantile forecasts into DuckDB
-  ├─ open-fmcg-seed         deterministic 3-lens sample dataset
+  ├─ open-fmcg-seed         deterministic 3-lens sample dataset (development only)
+  ├─ open-fmcg-init         schema creation + real seed snapshot import
   ├─ open-fmcg-snapshot     compact cloud snapshot / full dashboard JSON
   ├─ open-fmcg-ingest       PIHPS, Google Trends, Yahoo Finance, IDNFinancials financials, CSV import, JSON-LD SKU watchlist
   ├─ open-fmcg-fetch-model  pinned download + SHA-256 verification
@@ -36,7 +37,7 @@ Python sidecar (sidecar/, uv)
 | `desktop/src/lib/AnalysisBoard.svelte` | Cross-series table, lens summaries, ticker margins, CSV export controls |
 | `desktop/src/lib/analysis.ts` | Derived 1Y change, annualized volatility, lens medians, ticker margin/YoY, sorting |
 | `desktop/src/lib/export.ts` | RFC 4180 CSV builders with BOM + formula guard, safe export filenames |
-| `desktop/src/lib/SettingsPage.svelte` | Serverless service status and native Cloudflare Worker management |
+| `desktop/src/lib/SettingsPage.svelte` | Serverless service status, native Cloudflare Worker management, BPS key, updates, and storage cleanup |
 | `desktop/src/lib/PriceChart.svelte` | ECharts 10y chart, zoom chips, forecast bands, event marks |
 | `desktop/src/lib/SeriesList.svelte` | Lens-scoped series list with sparklines and change |
 | `desktop/src/lib/ForecastCard.svelte` | Quantile ladder, model/time, horizon calendar events |
@@ -58,7 +59,7 @@ Python sidecar (sidecar/, uv)
 | `sidecar/open_fmcg_forecast/forecast.py` | Short RO read, inference, short-RW transactional write, skip reasons |
 | `sidecar/open_fmcg_forecast/ingest.py` | Rate-limited PIHPS, Google Trends, Yahoo, IDNFinancials financials, CSV and SKU ingestion with provenance rules |
 | `sidecar/open_fmcg_forecast/snapshot.py` | Compact cloud snapshot contract + preflight validation |
-| `sidecar/open_fmcg_forecast/seed.py` | Sample data generator + calendar events (`--force` guarded) |
+| `sidecar/open_fmcg_forecast/seed.py` | Schema init, real seed snapshot import, sample data generator (`--force` guarded) + calendar events |
 | `sidecar/open_fmcg_forecast/calendar_id.py` | Indonesian calendar events + daily event pressure |
 | `sidecar/open_fmcg_forecast/backup.py` | Full Parquet backup/restore |
 | `sidecar/open_fmcg_forecast/db.py` | DuckDB lock-retry connection helpers |
@@ -77,7 +78,8 @@ Python sidecar (sidecar/, uv)
 | `scripts/dev.sh` | One-command local runner (Tauri or web), local/remote Worker aware |
 | `scripts/push-snapshot.mjs` | Chunked snapshot push helper |
 | `data/watchlist.example.json` | SKU watchlist shape for `open-fmcg-ingest sku` |
-| `data/sku-watchlist.default.json` | Four-category default SKU watchlist seed |
+| `data/sku-watchlist.default.json` | 12 verified real SKU products across four categories |
+| `data/seed-dashboard.json` | Bundled real dashboard snapshot (PIHPS, Trends, Yahoo, IDNFinancials, BPS, SKU prices, TimesFM forecasts) |
 | `docs/FEATURE.md` | This feature map |
 
 ## Data lenses & frequencies
@@ -93,14 +95,14 @@ Frequencies are never mixed in one series, chart, or forecast input.
 ## Local storage & snapshot contract
 
 - DuckDB tables: `series`, `observations`, `forecasts`, `calendar_events`.
-- The database starts empty. An explicit `open-fmcg-seed --force` creates 32 deterministic sample series for development only; real ingest replaces sample rows and removes stale forecasts.
+- Fresh installs seed DuckDB from `data/seed-dashboard.json` through `init --seed-json` (69 real series, 46k observations, TimesFM forecasts); the startup pipeline then refreshes online sources. An explicit `open-fmcg-seed --force` creates 32 deterministic sample series for development only; real ingest replaces sample rows and removes stale forecasts.
 - Cloud snapshot is compact: latest **365 daily observations per series**, full monthly/quarterly observations, latest forecasts; max 300 series / 15,000 observations / 4,000 forecasts.
 - Snapshot upload protocol: `POST /api/sync/start` → `POST /api/sync/chunk` (max 500 obs / 200 forecasts) → `POST /api/sync/commit` (atomic `sync_meta` swap), optional `/abort`.
 - Worker reads only the active generation; stale generations are removed by daily cron (or on clean local reset).
 
 ## Forecasting
 
-- Model: pinned `yasserrmd/timesfm-3.0-onnx` revision, default `timesfm3-mixed_int8_16of20-c128-h64.onnx` (~509 MB, SHA-256 verified on download and load).
+- Model: pinned `yasserrmd/timesfm-3.0-onnx` revision, default `timesfm3-mixed_int8_16of20-c128-h64.onnx` (~509 MB, SHA-256 verified on download and load). CI runs a real-model daily 30-day backtest accuracy gate (17 real series; sMAPE thresholds mean <= 6%, median <= 5%, max <= 12%).
 - Input: last 128 observations per series. Shorter series are skipped with explicit `insufficient_history` reason (no padding).
 - Output: 9 quantiles (`q10`-`q90`, median `q50`); horizons daily 30, monthly 12, quarterly 8.
 - Trading-day daily series (weekday-only history) advance forecasts on weekdays only.
@@ -129,7 +131,7 @@ MCP tools include read-only snapshot tools plus SKU watchlist write tools: `get_
 - Flow: dynamic client registration → consent page (shows redirect URI, owner password required, CSP/frame protection) → authorization code + PKCE S256 → access token (1h) + refresh token (absolute 30-day session, rotation, family revocation on reuse) → `/oauth/revoke`.
 - Limits: login 8/15m per IP, register 20/h, token 300/15m, auth-code expiry 5m, client cap 100 with unused-client pruning.
 - MCP protocol versions supported: `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`; batch cap 10; body cap 64KB; Origin allowlist via `ALLOWED_ORIGINS`.
-- Tools (all read-only): `list_series`, `get_series`, `get_forecast`, `get_sync_status` (includes forecast coverage + known limitations).
+- Tools: `list_series`, `get_series`, `get_forecast`, `get_sync_status` (includes forecast coverage + known limitations), plus `get_sku_watchlist`, `add_sku_watchlist_item`, `remove_sku_watchlist_item`, and `reset_sku_watchlist`.
 
 ## Developer commands
 
@@ -156,13 +158,12 @@ nix develop -c bash -c 'cd desktop && npx tauri build --debug --no-bundle'
 ## Tests
 
 - `worker/scripts/e2e.mjs`: chunked sync/validation/isolation/supersede, OAuth PKCE/resource/scope/revocation/family reuse, MCP tools/protocol/origin/body limits, CORS, login lockout.
-- `sidecar/tests/`: 71 pytest tests covering model integrity/real ONNX, forecast validation ordering, dates/trading days/short series, seed rollback/force, snapshot compaction/preflight, ingestion (PIHPS, Google Trends, Yahoo, IDNFinancials, CSV, SKU), calendar, backup restore/rollback, DB retries, CLI, and design/branding/docs contract.
-- `desktop/src/lib/*.test.ts`: 46 vitest tests covering chart event bucketing, horizon events, period math, series summary, sparklines, cloud freshness states, analysis metrics (1Y change, volatility, margins, sorting), demand categories/themes/period growth, CSV escaping/export builders, export naming, settings rendering, skeleton loading states, and custom Select behavior.
-- `desktop/src-tauri/src/main.rs`, `cloudflare.rs`, and `maintenance.rs` tests: 33 Rust tests covering DuckDB queries, payload contract, cloud compaction, timeout + descendant kill, single-flight guard, export filename validation/collision, script/subdomain validation, D1 SQL splitting, BPS key config, update version comparison, cleanup safety, SKU watchlist validation/seeding, data migration version checks, and Linux X11 fallback selection.
+- `sidecar/tests/`: 76 pytest tests covering model integrity/real ONNX accuracy, forecast validation ordering, dates/trading days/short series, seed import/rollback/force, real TimesFM accuracy gate, snapshot compaction/preflight, ingestion (PIHPS, BPS, Google Trends, Yahoo, IDNFinancials, CSV, SKU), calendar, backup restore/rollback, DB retries, CLI, and design/branding/docs contract.
+- `desktop/src/lib/*.test.ts`: 51 vitest tests covering chart event bucketing, horizon events, period math, series summary, sparklines, cloud freshness states, analysis metrics (1Y change, volatility, margins, sorting), demand categories/themes/period growth, CSV escaping/export builders, export naming, settings/data page rendering, page width and runtime layout contracts, skeleton loading states, and custom Select behavior.
+- `desktop/src-tauri/src/main.rs`, `cloudflare.rs`, and `maintenance.rs` tests: 35 Rust tests covering DuckDB queries, payload contract, bundled seed validation, cloud compaction, timeout + descendant kill, single-flight guard, export filename validation/collision, script/subdomain validation, D1 SQL splitting, BPS key config, update version comparison, cleanup safety, SKU watchlist validation/seeding/reconciliation, data migration version checks, and Linux X11 fallback selection.
 
 ## Not yet done / user-side
 
-- Native Cloudflare setup requires an API token with Workers Scripts:Edit, D1:Edit, and Account Settings:Read or an explicit Account ID; run the production OAuth/MCP smoke test after remote provisioning.
-- Cross-platform release workflow builds unsigned installers; real signing certificates and fresh-machine installer verification remain.
-- Automatic BPS API ingestion is not implemented; the key can be stored in Settings while official CSV import remains the fallback.
-- Default SKU watchlist seed uses public product URLs; price history still depends on successful JSON-LD scraping or marketplace API credentials.
+- Cross-platform release workflow builds unsigned installers; real signing certificates remain.
+- BPS automatic ingest requires each user's own free BPS API key; the bundled seed already includes BPS inflation data fetched during build.
+- Default SKU watchlist seed uses 12 verified public ASTRO product URLs; repeated SKU fetches build price history.

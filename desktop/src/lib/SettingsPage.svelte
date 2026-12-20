@@ -1,19 +1,14 @@
 <script lang="ts">
 import {
-	addSkuWatchlistItem,
 	checkAppUpdate,
 	cleanStorage,
 	clearBpsApiKey,
-	getSkuWatchlist,
 	getStorageUsage,
-	ingestSkuWatchlist,
 	openExternalUrl,
-	removeSkuWatchlistItem,
-	resetSkuWatchlist,
 	saveBpsApiKey,
 } from "../lib/backend";
 import { formatTimestampWib } from "../lib/format";
-import { categoryLabel, type Locale, t } from "../lib/i18n";
+import { type Locale, t } from "../lib/i18n";
 import {
 	resolveOwnerPassword,
 	serviceStateClass,
@@ -24,10 +19,8 @@ import type {
 	AppUpdateInfo,
 	CloudSetupResult,
 	CloudStatus,
-	SkuWatchlistItem,
 	StorageUsage,
 } from "../lib/types";
-import Select from "./Select.svelte";
 
 let {
 	locale = "id",
@@ -47,7 +40,6 @@ let {
 	onDownloadModel,
 	onOpenGuide = () => {},
 	onRefreshAppInfo = () => {},
-	onRefreshData = () => {},
 }: {
 	locale?: Locale;
 	appInfo: AppInfo | null;
@@ -70,7 +62,6 @@ let {
 	onDownloadModel: () => void;
 	onOpenGuide?: () => void;
 	onRefreshAppInfo?: () => void | Promise<void>;
-	onRefreshData?: () => void | Promise<void>;
 } = $props();
 
 let apiToken = $state("");
@@ -121,35 +112,7 @@ let storageBusy = $state(false);
 let storageError = $state<string | null>(null);
 let storageNotice = $state<string | null>(null);
 let storageConfirm = $state<"cache" | "model" | null>(null);
-let skuItems = $state<SkuWatchlistItem[]>([]);
-let skuPath = $state("");
-let skuBusy = $state(false);
-let skuError = $state<string | null>(null);
-let skuNotice = $state<string | null>(null);
-let skuTitle = $state("");
-let skuUrl = $state("");
-let skuUnit = $state("IDR/pcs");
-let skuCategory = $state("makanan & minuman");
-let skuConfirmReset = $state(false);
 let loadedData = $state(false);
-
-const SKU_UNITS = [
-	"IDR/pcs",
-	"IDR/botol",
-	"IDR/pack",
-	"IDR/karton",
-	"IDR/kg",
-	"IDR/liter",
-];
-const skuUnitOptions = SKU_UNITS.map((unit) => ({ value: unit, label: unit }));
-let skuCategoryOptions = $derived(
-	["makanan & minuman", "kecantikan", "kesehatan", "ibu & bayi"].map(
-		(category) => ({
-			value: category,
-			label: categoryLabel(category, locale),
-		}),
-	),
-);
 
 function formatBytes(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`;
@@ -166,7 +129,6 @@ $effect(() => {
 	if (!isTauri || loadedData) return;
 	loadedData = true;
 	void refreshStorage();
-	void refreshWatchlist();
 });
 
 async function handleCheckUpdate() {
@@ -228,105 +190,6 @@ async function handleCleanStorage(targets: string[]) {
 		storageError = errorText(error);
 	} finally {
 		storageBusy = false;
-	}
-}
-
-async function refreshWatchlist() {
-	if (!isTauri) return;
-	skuError = null;
-	try {
-		const response = await getSkuWatchlist();
-		skuItems = response.items;
-		skuPath = response.path;
-	} catch (error) {
-		skuError = errorText(error);
-	}
-}
-
-async function handleAddSku(event: SubmitEvent) {
-	event.preventDefault();
-	if (!isTauri || skuBusy) return;
-	skuBusy = true;
-	skuError = null;
-	skuNotice = null;
-	try {
-		const response = await addSkuWatchlistItem({
-			title: skuTitle,
-			url: skuUrl,
-			unit: skuUnit,
-			category: skuCategory,
-		});
-		skuItems = response.items;
-		skuPath = response.path;
-		skuTitle = "";
-		skuUrl = "";
-		skuNotice = t(locale, "sku.added");
-	} catch (error) {
-		skuError = errorText(error);
-	} finally {
-		skuBusy = false;
-	}
-}
-
-async function handleRemoveSku(seriesId: string) {
-	if (!isTauri || skuBusy) return;
-	skuBusy = true;
-	skuError = null;
-	skuNotice = null;
-	try {
-		const response = await removeSkuWatchlistItem(seriesId);
-		skuItems = response.items;
-		skuPath = response.path;
-		skuNotice = t(locale, "sku.removed");
-	} catch (error) {
-		skuError = errorText(error);
-	} finally {
-		skuBusy = false;
-	}
-}
-
-async function handleResetSku() {
-	if (!isTauri || skuBusy) return;
-	skuBusy = true;
-	skuError = null;
-	skuNotice = null;
-	skuConfirmReset = false;
-	try {
-		const response = await resetSkuWatchlist();
-		skuItems = response.items;
-		skuPath = response.path;
-		skuNotice = t(locale, "sku.resetDone");
-	} catch (error) {
-		skuError = errorText(error);
-	} finally {
-		skuBusy = false;
-	}
-}
-
-async function handleIngestSku() {
-	if (!isTauri || skuBusy) return;
-	skuBusy = true;
-	skuError = null;
-	skuNotice = null;
-	try {
-		const summary = await ingestSkuWatchlist();
-		skuNotice = t(locale, "sku.ingested", {
-			series: Number(summary.series ?? 0),
-			failed: Number(summary.failed ?? 0),
-		});
-		if (
-			summary.errors &&
-			Array.isArray(summary.errors) &&
-			summary.errors.length
-		) {
-			const first = summary.errors[0] as { error?: string };
-			skuError = first.error ? String(first.error) : null;
-		}
-		await onRefreshData();
-	} catch (error) {
-		skuError = errorText(error);
-	} finally {
-		skuBusy = false;
 	}
 }
 
@@ -978,15 +841,14 @@ async function copyValue(field: string, value: string | null | undefined) {
 			<p class="error" role="alert">{storageError}</p>
 		{/if}
 	</section>
-
-
+</div>
 
 <style>
 	.settings-page {
 		width: 100%;
-		max-width: 1520px;
+		max-width: 1280px;
 		margin: 0 auto;
-		padding: 28px 36px 48px;
+		padding: 24px 32px 40px;
 		display: flex;
 		flex-direction: column;
 		gap: 20px;
@@ -1277,7 +1139,7 @@ async function copyValue(field: string, value: string | null | undefined) {
 		padding: 20px 0 24px 24px;
 	}
 
-	.runtime-facts > div {
+	.runtime-facts > div:not(.runtime-action) {
 		display: grid;
 		grid-template-columns: 112px minmax(0, 1fr);
 		gap: 2px 14px;
@@ -1315,8 +1177,18 @@ async function copyValue(field: string, value: string | null | undefined) {
 		flex-direction: column;
 		align-items: flex-start;
 		gap: 8px;
+		min-width: 0;
 		padding: 8px 0;
 		border-top: 1px solid var(--line-soft);
+	}
+
+	.runtime-action .btn {
+		max-width: 100%;
+		min-height: 34px;
+		padding: 6px 12px;
+		white-space: normal;
+		text-align: center;
+		line-height: 1.3;
 	}
 
 	.model-progress {
@@ -1368,7 +1240,7 @@ async function copyValue(field: string, value: string | null | undefined) {
 
 	@media (max-width: 640px) {
 		.service-facts > div,
-		.runtime-facts > div {
+		.runtime-facts > div:not(.runtime-action) {
 			grid-template-columns: minmax(0, 1fr);
 			gap: 2px;
 		}
@@ -1499,77 +1371,10 @@ async function copyValue(field: string, value: string | null | undefined) {
 		white-space: pre-wrap;
 	}
 
-	.sku-form {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-		gap: 10px;
-		align-items: end;
-	}
-
-	.sku-form label {
-		display: flex;
-		flex-direction: column;
-		gap: 5px;
-	}
-
-	.sku-form label > span {
-		font-family: var(--mono);
-		font-size: 11px;
-		color: var(--muted);
-	}
-
-	.sku-form .wide {
-		grid-column: 1 / -1;
-	}
-
-	.sku-list {
-		display: flex;
-		flex-direction: column;
-		border-top: 1px solid var(--line);
-		max-height: 640px;
-		overflow-y: auto;
-	}
-
-	.sku-row {
-		display: flex;
-		align-items: flex-start;
-		justify-content: space-between;
-		gap: 12px;
-		padding: 10px 0;
-		border-bottom: 1px solid var(--line-soft);
-	}
-
-	.sku-main {
-		display: flex;
-		flex-direction: column;
-		gap: 3px;
-		min-width: 0;
-	}
-
-	.sku-main strong {
-		font-size: 13px;
-		font-weight: 600;
-	}
-
-	.sku-main span {
-		font-size: 11px;
-		color: var(--muted);
-	}
-
-	.sku-url {
-		overflow-wrap: anywhere;
-	}
-
 	@media (max-width: 900px) {
-		.sku-form {
-			grid-template-columns: minmax(0, 1fr);
-		}
-
 		.settings-head-actions {
 			width: 100%;
 		}
 	}
 
 </style>
-
-</div>

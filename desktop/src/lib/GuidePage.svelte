@@ -25,7 +25,7 @@ const copy = {
 			"Supaya ChatGPT bisa membaca data, Open FMCG membuat salinan ringkas di Cloudflare. Ini seperti menyimpan salinan di brankas online.",
 		chatTitle: "3. Dibaca ChatGPT",
 		chatBody:
-			"ChatGPT hanya membaca salinan online tersebut. Data asli di komputer tetap aman dan tidak diubah oleh ChatGPT.",
+			"ChatGPT membaca salinan online tersebut dan bisa mengelola SKU Watchlist. Data asli di komputer tetap aman dan tidak diubah oleh ChatGPT.",
 		calloutTitle: "Bedakan alamat lokal dan alamat online",
 		calloutBody:
 			"Kalau MCP URL berisi 127.0.0.1 atau localhost, itu hanya bisa dibuka dari komputer kamu sendiri. ChatGPT tidak bisa mengakses alamat itu. Setelah setup Cloudflare berhasil, alamatnya akan berubah menjadi https://...workers.dev/mcp dan bisa dipakai ChatGPT.",
@@ -60,7 +60,7 @@ const copy = {
 			"Pastikan data sudah masuk di aplikasi, misalnya harga pangan, tren pencarian, harga saham, dan laporan keuangan.",
 			"Buka Pengaturan lalu klik Push snapshot setiap kali data di komputer berubah.",
 			"Lihat jumlah seri, observasi, dan forecast di bagian Snapshot & sync untuk memastikan data sudah terkirim.",
-			"Salinan online dibuat read-only supaya ChatGPT hanya bisa membaca dan tidak bisa mengubah data.",
+			"ChatGPT bisa membaca salinan online dan mengelola SKU Watchlist. Data utama di komputer tidak bisa diubah oleh ChatGPT.",
 		],
 		step4Title: "4. Hubungkan ke ChatGPT",
 		step4Steps: [
@@ -68,12 +68,12 @@ const copy = {
 			"Buka ChatGPT, masuk ke Settings, lalu cari Connectors atau Apps. Pilih Advanced settings dan Add custom connector. Nama menu bisa sedikit berbeda tergantung versi ChatGPT.",
 			"Tempel MCP URL di kolom server URL. Jika ChatGPT meminta autentikasi, pilih OAuth atau Discover.",
 			"Browser akan terbuka dan menampilkan halaman login Open FMCG.",
-			"Masukkan Owner password yang tertera di Pengaturan, lalu klik setujui. ChatGPT hanya diberi izin membaca data.",
+			"Masukkan Owner password yang tertera di Pengaturan, lalu klik setujui. ChatGPT bisa membaca data dan mengelola SKU Watchlist.",
 			"Aktifkan konektor, lalu coba kirim pertanyaan seperti: Tampilkan status sinkronisasi data Open FMCG dan daftar serinya.",
 		],
 		mcpToolsTitle: "Yang bisa dilakukan ChatGPT",
 		mcpToolsBody:
-			"ChatGPT bisa melihat daftar seri, membaca data satu seri, melihat forecast, dan mengecek status data terbaru. ChatGPT tidak bisa mengubah data di komputer atau di Cloudflare.",
+			"ChatGPT bisa melihat daftar seri, membaca data satu seri, melihat forecast, mengecek status data terbaru, serta melihat, menambah, menghapus, dan mereset SKU Watchlist. Perubahan SKU Watchlist diambil aplikasi desktop saat dibuka atau sync berikutnya. ChatGPT tidak bisa menjalankan ingest atau mengubah data lokal.",
 		step5Title: "5. Update aplikasi dengan mudah",
 		step5Steps: [
 			"Buka Pengaturan, lalu klik Cek update.",
@@ -83,7 +83,7 @@ const copy = {
 		],
 		step6Title: "6. Tambah produk ke SKU Watchlist",
 		step6Body:
-			"Buka Pengaturan bagian SKU Watchlist. Isi nama produk, tempel link halaman produk publik yang menampilkan harga, pilih satuan dan kategori, lalu klik Tambah SKU. Empat kategori sudah diisi contoh awal: makanan & minuman, kecantikan, kesehatan, dan ibu & bayi. Semua entri bisa diubah atau dihapus. Setelah itu klik Ambil harga SKU untuk mengambil harga terbaru.",
+			"Buka halaman Data bagian SKU Watchlist. Isi nama produk, tempel link halaman produk publik yang menampilkan harga, pilih satuan dan kategori, lalu klik Tambah SKU. Sudah ada 12 produk awal di empat kategori: makanan & minuman, kecantikan, kesehatan, dan ibu & bayi. Semua entri bisa dihapus dan watchlist bisa direset. Setelah itu klik Ambil harga SKU untuk mengambil harga terbaru.",
 		step7Title: "7. Bersihkan penyimpanan",
 		step7Body:
 			"Bagian Cache dan penyimpanan menunjukkan berapa ruang yang dipakai database, model, log, dan file sementara. Tombol Bersihkan cache dan log menghapus file yang tidak diperlukan tanpa menghapus data utama atau pengaturan. Tombol Hapus model membebaskan sekitar 509 MB dan model bisa diunduh ulang nanti. Tombol Rapikan database merapikan file database agar lebih hemat ruang.",
@@ -104,7 +104,7 @@ const copy = {
 			"To let ChatGPT read the data, Open FMCG makes a small online copy on Cloudflare. Think of it as a safe deposit box on the internet.",
 		chatTitle: "3. Read by ChatGPT",
 		chatBody:
-			"ChatGPT only reads that online copy. The original data on your computer stays safe and ChatGPT cannot change it.",
+			"ChatGPT reads that online copy and can manage the SKU watchlist. The original data on your computer stays safe and ChatGPT cannot change it.",
 		calloutTitle: "Local address versus online address",
 		calloutBody:
 			"If the MCP URL contains 127.0.0.1 or localhost, it only works on your own computer. ChatGPT cannot reach that address. After Cloudflare setup succeeds, the address changes to https://...workers.dev/mcp and works with ChatGPT.",
@@ -139,7 +139,7 @@ const copy = {
 			"Make sure data is already loaded in the app, such as food prices, search trends, stock prices, and financial reports.",
 			"Open Settings and click Push snapshot whenever data on your computer changes.",
 			"Check the series, observation, and forecast counts in Snapshot & sync to confirm the upload.",
-			"The online copy is read-only so ChatGPT can only read and cannot change your data.",
+			"ChatGPT can read the online copy and manage the SKU watchlist. Your main data on this computer cannot be changed by ChatGPT.",
 		],
 		step4Title: "4. Connect to ChatGPT",
 		step4Steps: [
@@ -147,12 +147,12 @@ const copy = {
 			"Open ChatGPT, go to Settings, then find Connectors or Apps. Choose Advanced settings and Add custom connector. Menu names may vary slightly by ChatGPT version.",
 			"Paste the MCP URL as the server URL. If ChatGPT asks for authentication, choose OAuth or Discover.",
 			"Your browser opens the Open FMCG login page.",
-			"Enter the Owner password shown in Settings and approve. ChatGPT only gets permission to read data.",
+			"Enter the Owner password shown in Settings and approve. ChatGPT can read data and manage the SKU watchlist.",
 			"Enable the connector, then try asking: Show the Open FMCG sync status and list of series.",
 		],
 		mcpToolsTitle: "What ChatGPT can do",
 		mcpToolsBody:
-			"ChatGPT can list series, read one series, view forecasts, and check data freshness. ChatGPT cannot change data on your computer or in Cloudflare.",
+			"ChatGPT can list series, read one series, view forecasts, check data freshness, and view, add, remove, or reset SKU watchlist items. The desktop app pulls SKU watchlist changes on the next launch or sync. ChatGPT cannot run ingestion or change local data.",
 		step5Title: "5. Update the app easily",
 		step5Steps: [
 			"Open Settings and click Check update.",
@@ -162,7 +162,7 @@ const copy = {
 		],
 		step6Title: "6. Add products to the SKU Watchlist",
 		step6Body:
-			"Open Settings > SKU Watchlist. Enter a product name, paste a public product page link that shows a price, pick a unit and category, then click Add SKU. Four starter categories are already seeded: food & beverage, beauty, health, and mother & baby. Every entry can be edited or removed. Then click Fetch SKU prices to collect current prices.",
+			"Open the Data page and go to SKU Watchlist. Enter a product name, paste a public product page link that shows a price, pick a unit and category, then click Add SKU. Twelve starter products cover four categories: food & beverage, beauty, health, and mother & baby. Every entry can be removed and the watchlist can be reset. Then click Fetch SKU prices to collect current prices.",
 		step7Title: "7. Clean up storage",
 		step7Body:
 			"The Cache and storage section shows how much space the database, model, logs, and temporary files use. Clean cache and logs removes unneeded files without deleting your main data or settings. Remove model frees about 509 MB and the model can be downloaded again later. Compact database tidies the database file to save space.",
@@ -317,9 +317,9 @@ async function openUrl(url: string) {
 <style>
 	.guide-page {
 		width: 100%;
-		max-width: 1360px;
+		max-width: 1280px;
 		margin: 0 auto;
-		padding: 28px 36px 52px;
+		padding: 24px 32px 40px;
 		display: flex;
 		flex-direction: column;
 		gap: 0;

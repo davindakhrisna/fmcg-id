@@ -197,8 +197,8 @@ function renderLoginPage(
 	return page(
 		"Open FMCG: Authorize",
 		`<div class="brand">Open FMCG | Serverless MCP</div>
-<h1>Izinkan akses baca</h1>
-<p><strong>${escapeHtml(ctx.clientName)}</strong> meminta akses read-only ke snapshot data FMCG Indonesia (scope <code>${SCOPE}</code>).</p>
+<h1>Izinkan akses</h1>
+<p><strong>${escapeHtml(ctx.clientName)}</strong> meminta akses ke snapshot data FMCG Indonesia dan pengelolaan SKU Watchlist (scope <code>${SCOPE}</code>).</p>
 <div class="redirect">Kode otorisasi akan dikirim ke:<code>${escapeHtml(ctx.redirectUri)}</code></div>
 ${isNew ? `<div class="warn">Aplikasi ini baru terdaftar. Pastikan kamu memang sedang menghubungkan klien MCP milikmu sendiri.</div>` : ""}
 ${error ? `<div class="error">${escapeHtml(error)}</div>` : ""}
@@ -206,7 +206,7 @@ ${error ? `<div class="error">${escapeHtml(error)}</div>` : ""}
 ${hidden}
 <label for="password">Owner password</label>
 <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
-<button type="submit">Setujui akses baca</button>
+<button type="submit">Setujui akses</button>
 </form>
 <div class="meta">Client: <code>${escapeHtml(ctx.clientId)}</code></div>`,
 	);
@@ -502,7 +502,7 @@ oauthRoutes.get("/.well-known/oauth-protected-resource", (c) => {
 		authorization_servers: [origin],
 		bearer_methods_supported: ["header"],
 		scopes_supported: [SCOPE],
-		resource_name: "FMCG Indonesia snapshot (read-only)",
+		resource_name: "Open FMCG snapshot and SKU watchlist",
 	});
 });
 
@@ -514,7 +514,7 @@ oauthRoutes.get("/.well-known/oauth-protected-resource/mcp", (c) => {
 		authorization_servers: [origin],
 		bearer_methods_supported: ["header"],
 		scopes_supported: [SCOPE],
-		resource_name: "FMCG Indonesia snapshot (read-only)",
+		resource_name: "Open FMCG snapshot and SKU watchlist",
 	});
 });
 

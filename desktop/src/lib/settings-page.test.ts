@@ -71,6 +71,7 @@ describe("SettingsPage", () => {
 		const { body } = renderSettings(appInfo());
 		expect(body).toContain("Update aplikasi");
 		expect(body).toContain("Cache dan penyimpanan");
+		expect(body).not.toContain("SKU Watchlist");
 		expect(body).toContain("Buka panduan lengkap");
 	});
 

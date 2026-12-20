@@ -5,8 +5,8 @@ This guide matches the in-app **Guide** page. It covers Cloudflare token setup, 
 ## How the pieces fit
 
 1. **Local data**: DuckDB on this device is the source of truth. Ingestion, TimesFM forecasts, and CSV exports run locally.
-2. **Cloud mirror**: the desktop app pushes a compact snapshot to Cloudflare Worker and D1. The Worker serves OAuth, read-only MCP, and sync status.
-3. **ChatGPT**: connects to the public MCP URL through OAuth and reads only the cloud mirror.
+2. **Cloud mirror**: the desktop app pushes a compact snapshot to Cloudflare Worker and D1. The Worker serves OAuth, MCP (snapshot reads plus SKU watchlist management), and sync status.
+3. **ChatGPT**: connects to the public MCP URL through OAuth, reads the cloud mirror, and can manage the SKU watchlist that the desktop app pulls on next launch or sync.
 
 > [!IMPORTANT]
 > A URL such as `http://127.0.0.1:8787/mcp` is the local development Worker. ChatGPT cannot reach localhost. A remote Worker exists only after Cloudflare setup succeeds and the URL becomes `https://<worker-name>.<subdomain>.workers.dev/mcp`.
@@ -61,7 +61,7 @@ The cloud snapshot is read-only and capped at 300 series, 15,000 observations, a
 2. Open ChatGPT, then **Settings > Connectors** or **Apps > Advanced settings > Add custom connector**. Menu labels may differ by ChatGPT version.
 3. Paste the MCP URL as the server URL. If authentication is requested, choose **OAuth** or **Discover**.
 4. The browser opens the Open FMCG Worker login page.
-5. Enter the **Owner password** shown in Settings and approve read-only access.
+5. Enter the **Owner password** shown in Settings and approve access.
 6. Enable the connector, then test by asking ChatGPT to call `get_sync_status` and `list_series`.
 
 Available MCP tools:
@@ -70,8 +70,12 @@ Available MCP tools:
 - `get_series`
 - `get_forecast`
 - `get_sync_status`
+- `get_sku_watchlist`
+- `add_sku_watchlist_item`
+- `remove_sku_watchlist_item`
+- `reset_sku_watchlist`
 
-All tools read only the snapshot and cannot modify local or cloud data. MCP OAuth uses dynamic client registration, PKCE S256, short-lived access tokens, rotating refresh tokens, and a 30-day session family.
+Read tools inspect the cloud snapshot. SKU watchlist write tools update the cloud list; the desktop app merges remote additions on startup/sync and pushes its latest watchlist with the next snapshot. ChatGPT cannot run local ingestion or change the local DuckDB database. MCP OAuth uses dynamic client registration, PKCE S256, short-lived access tokens, rotating refresh tokens, and a 30-day session family.
 
 ## Step 5: update the app and migrate data
 
@@ -82,7 +86,7 @@ All tools read only the snapshot and cannot modify local or cloud data. MCP OAut
 
 ## Step 6: manage the SKU watchlist
 
-In **Settings > SKU Watchlist**, add public product page URLs that contain JSON-LD `Product` with a price. Pick `makanan & minuman`, `kecantikan`, `kesehatan`, or `ibu & bayi`. All four categories are seeded by default and every entry can be edited or removed. Click **Fetch SKU prices** to scrape current prices into lens C.
+In **Data > SKU Watchlist**, add public product page URLs that contain JSON-LD `Product` with a price. Pick `makanan & minuman`, `kecantikan`, `kesehatan`, or `ibu & bayi`. All four categories are seeded by default and every entry can be removed. Click **Fetch SKU prices** to scrape current prices into lens C.
 
 ## Step 7: clean cache and storage
 

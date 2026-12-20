@@ -92,6 +92,15 @@ function snapshotFixture() {
 		],
 		observations,
 		forecasts,
+		sku_watchlist: [
+			{
+				series_id: "c:sku:indomie-goreng-85g",
+				title: "Indomie Goreng 85g",
+				unit: "IDR/pcs",
+				url: "https://example.test/indomie",
+				category: "makanan & minuman",
+			},
+		],
 	};
 }
 
@@ -112,6 +121,7 @@ async function startSync(snapshot) {
 			generated_at: snapshot.generated_at,
 			desktop_id: snapshot.desktop_id,
 			series: snapshot.series,
+			sku_watchlist: snapshot.sku_watchlist ?? [],
 			counts: {
 				observations: snapshot.observations.length,
 				forecasts: snapshot.forecasts.length,
@@ -329,6 +339,7 @@ async function main() {
 			generated_at: snapshot.generated_at,
 			desktop_id: snapshot.desktop_id,
 			series: snapshot.series,
+			sku_watchlist: snapshot.sku_watchlist ?? [],
 			counts: {
 				observations: snapshot.observations.length,
 				forecasts: snapshot.forecasts.length,
@@ -500,6 +511,11 @@ async function main() {
 		assert.equal(status.forecast_count, 2);
 		assert.equal(status.desktop_id, undefined);
 		assert.equal((await commitSync(started.upload_id)).status, 409);
+		const syncedWatchlist = await fetch(`${base}/api/sku-watchlist`, {
+			headers: { Authorization: `Bearer ${syncToken}` },
+		}).then((response) => response.json());
+		assert.equal(syncedWatchlist.items.length, 1);
+		assert.equal(syncedWatchlist.items[0].series_id, "c:sku:indomie-goreng-85g");
 		console.log("chunked sync + validation ok");
 
 		// --- in-progress upload must not disturb the active snapshot ---
@@ -1020,6 +1036,89 @@ async function main() {
 		});
 		assert.equal(malformedRpc.status, 200);
 		assert.equal(malformedRpc.body.error.code, -32600);
+
+		const skuList = await toolCall(
+			confTokens.access_token,
+			"get_sku_watchlist",
+		);
+		assert.equal(skuList.body.result.isError, false);
+		assert.equal(skuList.body.result.structuredContent.items.length, 1);
+		assert.equal(
+			skuList.body.result.structuredContent.items[0].series_id,
+			"c:sku:indomie-goreng-85g",
+		);
+
+		const addedSku = await toolCall(
+			confTokens.access_token,
+			"add_sku_watchlist_item",
+			{
+				title: "Wardah Micellar Water 100ml",
+				url: "https://example.test/wardah-micellar-100ml",
+				unit: "IDR/botol",
+				category: "kecantikan",
+			},
+		);
+		assert.equal(addedSku.body.result.isError, false);
+		assert.equal(addedSku.body.result.structuredContent.count, 2);
+		const addedSkuId = addedSku.body.result.structuredContent.series_id;
+		assert.match(addedSkuId, /^c:sku:wardah-micellar-water-100ml/);
+
+		const duplicateSku = await toolCall(
+			confTokens.access_token,
+			"add_sku_watchlist_item",
+			{
+				title: "Duplicate URL",
+				url: "https://example.test/wardah-micellar-100ml",
+				unit: "IDR/botol",
+				category: "kecantikan",
+			},
+		);
+		assert.equal(duplicateSku.body.result.isError, true);
+
+		const invalidCategorySku = await toolCall(
+			confTokens.access_token,
+			"add_sku_watchlist_item",
+			{
+				title: "Bad category",
+				url: "https://example.test/bad-category",
+				unit: "IDR/pcs",
+				category: "lainnya",
+			},
+		);
+		assert.equal(invalidCategorySku.body.result.isError, true);
+
+		const afterAdd = await toolCall(
+			confTokens.access_token,
+			"get_sku_watchlist",
+		);
+		assert.equal(afterAdd.body.result.structuredContent.items.length, 2);
+
+		const removedSku = await toolCall(
+			confTokens.access_token,
+			"remove_sku_watchlist_item",
+			{ series_id: addedSkuId },
+		);
+		assert.equal(removedSku.body.result.isError, false);
+		assert.equal(removedSku.body.result.structuredContent.remaining, 1);
+
+		const missingSku = await toolCall(
+			confTokens.access_token,
+			"remove_sku_watchlist_item",
+			{ series_id: "c:sku:missing" },
+		);
+		assert.equal(missingSku.body.result.isError, true);
+
+		const resetSku = await toolCall(
+			confTokens.access_token,
+			"reset_sku_watchlist",
+		);
+		assert.equal(resetSku.body.result.isError, false);
+		assert.equal(resetSku.body.result.structuredContent.remaining, 0);
+		const afterReset = await toolCall(
+			confTokens.access_token,
+			"get_sku_watchlist",
+		);
+		assert.equal(afterReset.body.result.structuredContent.items.length, 0);
 
 		const syncStatus = await toolCall(
 			confTokens.access_token,

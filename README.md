@@ -26,7 +26,7 @@
 - **Permintaan**: sinyal demand, ringkasan kategori, dan perbandingan periode.
 - **Lintas seri**: bandingkan semua data dan lihat margin emiten.
 - **Heatmap**: lihat seri mana yang sedang panas atau dingin. Bisa difilter Semua, A, B, atau C.
-- **Data**: ambil data resmi, impor CSV, dan kelola SKU Watchlist tanpa terminal.
+- **Data**: data resmi sudah terisi saat pertama dibuka dan otomatis diperbarui, impor CSV, dan kelola SKU Watchlist tanpa terminal.
 - **Panduan**: langkah sederhana setup Cloudflare sampai ChatGPT.
 - **Pengaturan**: API key, update aplikasi, dan pembersihan penyimpanan.
 
@@ -34,7 +34,7 @@
 
 1. Unduh installer di `https://github.com/davindakhrisna/open-fmcg/releases`.
 2. Pasang seperti aplikasi biasa.
-3. Buka Open FMCG. Saat pertama dibuka, database masih kosong dan itu normal.
+3. Buka Open FMCG. Data resmi sudah terisi saat pertama dibuka dan otomatis diperbarui setiap aplikasi dibuka.
 
 Untuk pengembang yang menjalankan dari kode:
 
@@ -46,11 +46,11 @@ nix develop -c bash scripts/dev.sh tauri
 
 Semua kebutuhan data ada di halaman **Data** di dalam aplikasi. Tidak perlu membuka terminal atau mengedit file.
 
-- **Ambil data otomatis**: klik tombol untuk mengambil harga pangan Bank Indonesia, tren Google, saham dan kurs, serta laporan keuangan emiten.
+- **Ambil data otomatis**: klik tombol untuk mengambil harga pangan Bank Indonesia, tren Google, saham dan kurs, laporan keuangan emiten, dan inflasi BPS.
 - **Impor CSV**: pilih file CSV berisi kolom `ts` dan `value`, isi judul, satuan, dan sumber data, lalu klik **Impor CSV**.
 - **SKU Watchlist**: tambah produk lewat nama, link halaman produk, satuan, dan kategori. Entri bisa dihapus atau direset. Klik **Ambil harga SKU** untuk mengambil harga terbaru.
 
-Data awal untuk SKU Watchlist sudah tersedia untuk empat kategori: makanan & minuman, kecantikan, kesehatan, dan ibu & bayi.
+Data awal SKU Watchlist berisi 12 produk nyata dari empat kategori: makanan & minuman, kecantikan, kesehatan, dan ibu & bayi.
 
 ## Setup Cloudflare
 
@@ -78,12 +78,12 @@ Penjelasan lebih sederhana ada di halaman **Panduan** di aplikasi.
 3. Saat browser terbuka, masukkan **Owner password** dari Pengaturan lalu setujui.
 4. Aktifkan konektor dan coba minta ChatGPT menampilkan status data Open FMCG.
 
-ChatGPT hanya bisa membaca salinan data, tidak bisa mengubah data di komputer.
+ChatGPT bisa membaca salinan data dan mengelola SKU Watchlist. Data utama di komputer tetap aman dan tidak bisa diubah ChatGPT.
 
 ## Setup BPS
 
 1. Ambil kunci gratis di `https://webapi.bps.go.id/developer/`.
-2. Buka **Pengaturan** > **BPS Web API key**, tempel kunci, lalu klik **Simpan BPS key**.
+2. Buka **Pengaturan** > **BPS Web API key**, tempel kunci, lalu klik **Simpan BPS key**. Data inflasi BPS awal sudah tersedia; kunci ini dipakai untuk memperbarui otomatis saat aplikasi dibuka.
 
 ## Update dan penyimpanan
 

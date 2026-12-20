@@ -58,7 +58,13 @@ import type {
 } from "./lib/types";
 
 const LENS_ORDER: Lens[] = ["A", "B", "C"];
-type AppView = "terminal" | "demand" | "analysis" | "data" | "guide" | "settings";
+type AppView =
+	| "terminal"
+	| "demand"
+	| "analysis"
+	| "data"
+	| "guide"
+	| "settings";
 
 let locale = $state<Locale>(detectInitialLocale());
 let dashboard = $state<Dashboard | null>(null);
@@ -386,6 +392,13 @@ async function runStartupPipeline() {
 	startupError = null;
 	const failures: string[] = [];
 	try {
+		if (appInfo?.cloud_configured) {
+			try {
+				await pullRemoteSkuWatchlist();
+			} catch (error) {
+				failures.push(`watchlist: ${messageOf(error)}`);
+			}
+		}
 		const tasks: Array<"pihps" | "trends" | "yahoo" | "financials" | "bps"> = [
 			"pihps",
 			"trends",
@@ -402,20 +415,15 @@ async function runStartupPipeline() {
 			}
 		}
 		dashboard = await loadDashboard();
-		if (appInfo?.cloud_configured) {
+		if (appInfo?.model_present) {
+			startupStage = tr("startup.forecast");
 			try {
-				await pullRemoteSkuWatchlist();
+				await runForecastSidecar();
 			} catch (error) {
-				failures.push(`watchlist: ${messageOf(error)}`);
+				failures.push(`forecast: ${messageOf(error)}`);
 			}
+			dashboard = await loadDashboard();
 		}
-		startupStage = tr("startup.forecast");
-		try {
-			await runForecastSidecar();
-		} catch (error) {
-			failures.push(`forecast: ${messageOf(error)}`);
-		}
-		dashboard = await loadDashboard();
 		if (appInfo?.cloud_configured) {
 			startupStage = tr("startup.push");
 			try {
@@ -429,6 +437,14 @@ async function runStartupPipeline() {
 			startupError = tr("startup.error", {
 				message: failures.slice(0, 3).join(" | "),
 			});
+		} else if (!appInfo?.model_present) {
+			startupNotice = tr(
+				appInfo?.cloud_configured
+					? "startup.doneNoModelCloud"
+					: "startup.doneNoModel",
+			);
+		} else if (!appInfo?.cloud_configured) {
+			startupNotice = tr("startup.doneLocal");
 		} else {
 			startupNotice = tr("startup.done");
 		}
@@ -817,7 +833,6 @@ async function handleDisconnectCloud() {
 					onDownloadModel={handleDownloadModel}
 					onOpenGuide={() => setView("guide")}
 					onRefreshAppInfo={refreshAppInfo}
-					onRefreshData={refreshDashboard}
 				/>
 			{:else if settingsError}
 				<div class="center-state error-state">
@@ -856,6 +871,8 @@ async function handleDisconnectCloud() {
 				<DataPageComp
 					{locale}
 					isTauri={isTauriRuntime}
+					bpsKeySaved={appInfo?.bps_key_saved ?? false}
+					onOpenSettings={() => setView("settings")}
 					onRefreshData={refreshDashboard}
 				/>
 			{:else if dataError}
@@ -1393,6 +1410,8 @@ async function handleDisconnectCloud() {
 	}
 
 	.startup-error {
+		flex: 1 1 280px;
+		min-width: 0;
 		color: var(--orange);
 		overflow-wrap: anywhere;
 	}

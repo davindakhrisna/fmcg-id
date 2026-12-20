@@ -16,6 +16,26 @@ jobs:
       - name: Run sidecar tests
         run: uv run --project sidecar pytest -q
 
+  model-accuracy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Sync sidecar environment
+        run: uv sync --project sidecar --group dev
+      - name: Cache TimesFM model
+        uses: actions/cache@v4
+        with:
+          path: .cache/models
+          key: timesfm3-mixed-int8-c128-h64-5e928550
+      - name: Download and verify TimesFM model
+        run: uv run --project sidecar open-fmcg-sidecar fetch-model
+      - name: Run TimesFM accuracy gate
+        env:
+          OPEN_FMCG_REQUIRE_REAL_MODEL: "1"
+        run: uv run --project sidecar pytest -q sidecar/tests/test_model_accuracy.py sidecar/tests/test_model.py
+
   worker:
     runs-on: ubuntu-latest
     timeout-minutes: 10

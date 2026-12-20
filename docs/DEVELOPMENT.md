@@ -86,7 +86,7 @@ The web preview uses `desktop/public/dashboard.json` and Vite's `/api` proxy to 
 
 ## Automatic startup refresh
 
-On every desktop launch after local data migration, the Tauri app runs the startup pipeline: PIHPS, Google Trends, Yahoo Finance, IDNFinancials, and BPS inflation when the BPS key is saved; reloads local data; runs TimesFM forecast; pulls remote SKU watchlist changes; and pushes a compact snapshot when Cloudflare is configured. Progress is shown in a non-blocking banner. Web preview skips this pipeline.
+On every desktop launch after local data migration, the Tauri app runs the startup pipeline: PIHPS, Google Trends, Yahoo Finance, IDNFinancials, and BPS inflation when the BPS key is saved; reloads local data; runs TimesFM forecast when the model is present; pulls remote SKU watchlist changes; and pushes a compact snapshot when Cloudflare is configured. Progress is shown in a non-blocking banner. Web preview skips this pipeline. Fresh installs seed DuckDB from `data/seed-dashboard.json` through `init --seed-json` before the pipeline runs.
 
 ## Frontend loading behavior
 
@@ -137,7 +137,7 @@ Ingest formats and source caveats are documented in [DATA.md](DATA.md).
 
 - Settings includes an App update panel that checks GitHub releases and links to the platform installer. Existing data is preserved; the Rust startup path runs idempotent data initialization when the configured last app version differs from the running version.
 - Cache and storage reports sizes for DuckDB, TimesFM model, logs, snapshots, temporary files, and corrupt database backups. Safe cleanup targets use fixed allowlisted paths; database vacuum runs DuckDB `VACUUM`.
-- SKU Watchlist manages JSON-LD product URLs in local `sku-watchlist.json`. The default seed covers mother and baby, food and beverage, health, and beauty categories. Ingest runs through the bundled or development sidecar.
+- SKU Watchlist in the Data page manages JSON-LD product URLs in local `sku-watchlist.json`. The default seed covers mother and baby, food and beverage, health, and beauty categories. Ingest runs through the bundled or development sidecar.
 - All dropdowns use the shared custom `Select.svelte` listbox instead of native platform selects.
 - On Linux Wayland sessions with XWayland available, the Rust entry point sets `GDK_BACKEND=x11` when `GDK_BACKEND` is unset. This avoids negative WebKitGTK device scale factors that collapse the page to a black screen.
 

@@ -7658,8 +7658,8 @@ function renderLoginPage(params, ctx, error) {
   return page(
     "Open FMCG: Authorize",
     `<div class="brand">Open FMCG | Serverless MCP</div>
-<h1>Izinkan akses baca</h1>
-<p><strong>${escapeHtml(ctx.clientName)}</strong> meminta akses read-only ke snapshot data FMCG Indonesia (scope <code>${SCOPE}</code>).</p>
+<h1>Izinkan akses</h1>
+<p><strong>${escapeHtml(ctx.clientName)}</strong> meminta akses ke snapshot data FMCG Indonesia dan pengelolaan SKU Watchlist (scope <code>${SCOPE}</code>).</p>
 <div class="redirect">Kode otorisasi akan dikirim ke:<code>${escapeHtml(ctx.redirectUri)}</code></div>
 ${isNew ? `<div class="warn">Aplikasi ini baru terdaftar. Pastikan kamu memang sedang menghubungkan klien MCP milikmu sendiri.</div>` : ""}
 ${error ? `<div class="error">${escapeHtml(error)}</div>` : ""}
@@ -7667,7 +7667,7 @@ ${error ? `<div class="error">${escapeHtml(error)}</div>` : ""}
 ${hidden}
 <label for="password">Owner password</label>
 <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
-<button type="submit">Setujui akses baca</button>
+<button type="submit">Setujui akses</button>
 </form>
 <div class="meta">Client: <code>${escapeHtml(ctx.clientId)}</code></div>`
   );
@@ -7893,7 +7893,7 @@ oauthRoutes.get("/.well-known/oauth-protected-resource", (c) => {
     authorization_servers: [origin],
     bearer_methods_supported: ["header"],
     scopes_supported: [SCOPE],
-    resource_name: "FMCG Indonesia snapshot (read-only)"
+    resource_name: "Open FMCG snapshot and SKU watchlist"
   });
 });
 oauthRoutes.get("/.well-known/oauth-protected-resource/mcp", (c) => {
@@ -7904,7 +7904,7 @@ oauthRoutes.get("/.well-known/oauth-protected-resource/mcp", (c) => {
     authorization_servers: [origin],
     bearer_methods_supported: ["header"],
     scopes_supported: [SCOPE],
-    resource_name: "FMCG Indonesia snapshot (read-only)"
+    resource_name: "Open FMCG snapshot and SKU watchlist"
   });
 });
 oauthRoutes.get("/.well-known/oauth-authorization-server", (c) => {
@@ -8674,7 +8674,7 @@ var TOOL_DEFINITIONS = [
   },
   {
     name: "remove_sku_watchlist_item",
-    description: "Remove an item from the synced SKU watchlist by series_id.",
+    description: "Remove an item from the synced SKU watchlist by series_id. The desktop app applies the removal on next startup or sync.",
     inputSchema: {
       type: "object",
       properties: { series_id: { type: "string" } },
@@ -8685,13 +8685,13 @@ var TOOL_DEFINITIONS = [
   },
   {
     name: "reset_sku_watchlist",
-    description: "Remove all items from the synced SKU watchlist. The desktop app reseeds defaults if the local list becomes empty.",
+    description: "Remove all items from the synced SKU watchlist. The desktop app applies the clearing on next startup or sync.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
   },
   {
     name: "add_sku_watchlist_item",
-    description: "Add a product URL to the synced SKU watchlist. The desktop app merges it on next startup or sync. Categories: makanan & minuman, kecantikan, kesehatan, ibu & bayi. Units: IDR/pcs, IDR/botol, IDR/pack, IDR/karton, IDR/kg, IDR/liter.",
+    description: "Add a product URL to the synced SKU watchlist. The desktop app applies it on next startup or sync. Categories: makanan & minuman, kecantikan, kesehatan, ibu & bayi. Units: IDR/pcs, IDR/botol, IDR/pack, IDR/karton, IDR/kg, IDR/liter.",
     inputSchema: {
       type: "object",
       properties: {

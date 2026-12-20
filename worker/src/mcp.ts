@@ -174,7 +174,7 @@ const TOOL_DEFINITIONS = [
 	},
 	{
 		name: "remove_sku_watchlist_item",
-		description: "Remove an item from the synced SKU watchlist by series_id.",
+		description: "Remove an item from the synced SKU watchlist by series_id. The desktop app applies the removal on next startup or sync.",
 		inputSchema: {
 			type: "object",
 			properties: { series_id: { type: "string" } },
@@ -185,13 +185,13 @@ const TOOL_DEFINITIONS = [
 	},
 	{
 		name: "reset_sku_watchlist",
-		description: "Remove all items from the synced SKU watchlist. The desktop app reseeds defaults if the local list becomes empty.",
+		description: "Remove all items from the synced SKU watchlist. The desktop app applies the clearing on next startup or sync.",
 		inputSchema: { type: "object", properties: {}, additionalProperties: false },
 		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 	},
 	{
 		name: "add_sku_watchlist_item",
-		description: "Add a product URL to the synced SKU watchlist. The desktop app merges it on next startup or sync. Categories: makanan & minuman, kecantikan, kesehatan, ibu & bayi. Units: IDR/pcs, IDR/botol, IDR/pack, IDR/karton, IDR/kg, IDR/liter.",
+		description: "Add a product URL to the synced SKU watchlist. The desktop app applies it on next startup or sync. Categories: makanan & minuman, kecantikan, kesehatan, ibu & bayi. Units: IDR/pcs, IDR/botol, IDR/pack, IDR/karton, IDR/kg, IDR/liter.",
 		inputSchema: {
 			type: "object",
 			properties: {

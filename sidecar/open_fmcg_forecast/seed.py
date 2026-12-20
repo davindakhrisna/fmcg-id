@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import math
+import re
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -610,13 +613,220 @@ def _write_seed(
             raise
 
 
+_SEED_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_SEED_QUANTILES = ("q10", "q20", "q30", "q40", "q50", "q60", "q70", "q80", "q90")
+_SAMPLE_MARKERS = ("(sample)", "(seed demo)")
+
+def _seed_text(value: object, label: str, *, max_length: int = 200, allow_empty: bool = False) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"seed {label} must be a string")
+    text = value.strip()
+    if (not text and not allow_empty) or len(text) > max_length:
+        raise ValueError(f"seed {label} is empty or too long")
+    if any(ord(ch) < 32 for ch in text):
+        raise ValueError(f"seed {label} contains control characters")
+    return text
+
+def _seed_date(value: object, label: str) -> date:
+    text = _seed_text(value, label, max_length=10)
+    if not _SEED_DATE_RE.fullmatch(text):
+        raise ValueError(f"seed {label} must be YYYY-MM-DD")
+    return date.fromisoformat(text)
+
+def _seed_number(value: object, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"seed {label} must be a finite number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"seed {label} must be a finite number")
+    return number
+
+def _load_seed_snapshot(conn: duckdb.DuckDBPyConnection, seed_path: Path) -> dict[str, int]:
+    payload = json.loads(seed_path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or payload.get("snapshot_version") != 1:
+        raise ValueError("seed snapshot must be a version 1 JSON object")
+    raw_series = payload.get("series")
+    raw_observations = payload.get("observations")
+    raw_forecasts = payload.get("forecasts", [])
+    raw_events = payload.get("events", [])
+    if not isinstance(raw_series, list) or not raw_series:
+        raise ValueError("seed snapshot must contain series")
+    if not isinstance(raw_observations, list):
+        raise ValueError("seed snapshot observations must be an array")
+    if not isinstance(raw_forecasts, list):
+        raise ValueError("seed snapshot forecasts must be an array")
+    if not isinstance(raw_events, list):
+        raise ValueError("seed snapshot events must be an array")
+    series_rows: list[tuple[object, ...]] = []
+    series_ids: set[str] = set()
+    for index, item in enumerate(raw_series):
+        if not isinstance(item, dict):
+            raise ValueError(f"seed series[{index}] must be an object")
+        series_id = _seed_text(item.get("id"), f"series[{index}].id", max_length=81)
+        if series_id in series_ids:
+            raise ValueError(f"duplicate seed series id: {series_id}")
+        lens = _seed_text(item.get("lens"), f"series[{index}].lens", max_length=1)
+        frequency = _seed_text(item.get("frequency"), f"series[{index}].frequency", max_length=16)
+        if lens not in ("A", "B", "C"):
+            raise ValueError(f"invalid seed series lens: {lens}")
+        if frequency not in ("daily", "monthly", "quarterly"):
+            raise ValueError(f"invalid seed series frequency: {frequency}")
+        source = _seed_text(item.get("source"), f"series[{index}].source", max_length=200)
+        if any(marker in source.lower() for marker in _SAMPLE_MARKERS):
+            raise ValueError(f"seed snapshot contains sample data: {series_id}")
+        calendar = item.get("calendar") or ""
+        if calendar not in ("", "calendar", "trading"):
+            raise ValueError(f"invalid seed series calendar: {calendar}")
+        series_rows.append(
+            (
+                series_id,
+                lens,
+                frequency,
+                _seed_text(item.get("title"), f"series[{index}].title", max_length=200),
+                _seed_text(item.get("unit"), f"series[{index}].unit", max_length=80),
+                source,
+                _seed_text(item.get("category"), f"series[{index}].category", max_length=200, allow_empty=True),
+                _seed_text(item.get("updated_at"), f"series[{index}].updated_at", max_length=40),
+                calendar,
+            )
+        )
+        series_ids.add(series_id)
+    observation_rows: list[tuple[object, ...]] = []
+    for index, item in enumerate(raw_observations):
+        if not isinstance(item, dict):
+            raise ValueError(f"seed observations[{index}] must be an object")
+        series_id = _seed_text(item.get("series_id"), f"observations[{index}].series_id", max_length=81)
+        if series_id not in series_ids:
+            raise ValueError(f"seed observation references unknown series: {series_id}")
+        observation_rows.append(
+            (
+                series_id,
+                _seed_date(item.get("ts"), f"observations[{index}].ts"),
+                _seed_number(item.get("value"), f"observations[{index}].value"),
+            )
+        )
+    forecast_rows: list[tuple[object, ...]] = []
+    for index, item in enumerate(raw_forecasts):
+        if not isinstance(item, dict):
+            raise ValueError(f"seed forecasts[{index}] must be an object")
+        series_id = _seed_text(item.get("series_id"), f"forecasts[{index}].series_id", max_length=81)
+        if series_id not in series_ids:
+            raise ValueError(f"seed forecast references unknown series: {series_id}")
+        horizon = item.get("horizon")
+        if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1:
+            raise ValueError(f"seed forecasts[{index}].horizon must be a positive integer")
+        quantiles = [
+            _seed_number(item.get(key), f"forecasts[{index}].{key}") for key in _SEED_QUANTILES
+        ]
+        if quantiles != sorted(quantiles):
+            raise ValueError(f"seed forecasts[{index}] quantiles must be ordered")
+        forecast_rows.append(
+            (
+                series_id,
+                _seed_date(item.get("ts"), f"forecasts[{index}].ts"),
+                horizon,
+                *quantiles,
+                _seed_text(item.get("model"), f"forecasts[{index}].model", max_length=200),
+                _seed_text(item.get("generated_at"), f"forecasts[{index}].generated_at", max_length=40),
+            )
+        )
+    event_rows: list[tuple[object, ...]] = []
+    for index, item in enumerate(raw_events):
+        if not isinstance(item, dict):
+            raise ValueError(f"seed events[{index}] must be an object")
+        event_rows.append(
+            (
+                _seed_date(item.get("ts"), f"events[{index}].ts"),
+                _seed_text(item.get("kind"), f"events[{index}].kind", max_length=80),
+                _seed_text(item.get("label"), f"events[{index}].label", max_length=200),
+            )
+        )
+    series_frame = pl.DataFrame(
+        series_rows,
+        schema={
+            "id": pl.Utf8,
+            "lens": pl.Utf8,
+            "frequency": pl.Utf8,
+            "title": pl.Utf8,
+            "unit": pl.Utf8,
+            "source": pl.Utf8,
+            "category": pl.Utf8,
+            "updated_at": pl.Utf8,
+            "calendar": pl.Utf8,
+        },
+        orient="row",
+    )
+    observations_frame = pl.DataFrame(
+        observation_rows,
+        schema={"series_id": pl.Utf8, "ts": pl.Date, "value": pl.Float64},
+        orient="row",
+    )
+    forecasts_frame = pl.DataFrame(
+        forecast_rows,
+        schema={
+            "series_id": pl.Utf8,
+            "ts": pl.Date,
+            "horizon": pl.Int64,
+            "q10": pl.Float64,
+            "q20": pl.Float64,
+            "q30": pl.Float64,
+            "q40": pl.Float64,
+            "q50": pl.Float64,
+            "q60": pl.Float64,
+            "q70": pl.Float64,
+            "q80": pl.Float64,
+            "q90": pl.Float64,
+            "model": pl.Utf8,
+            "generated_at": pl.Utf8,
+        },
+        orient="row",
+    )
+    events_frame = pl.DataFrame(
+        event_rows,
+        schema={"ts": pl.Date, "kind": pl.Utf8, "label": pl.Utf8},
+        orient="row",
+    )
+
+    def insert_seed_frame(table: str, frame: pl.DataFrame) -> None:
+        if frame.is_empty():
+            return
+        view = f"_seed_import_{table}"
+        conn.register(view, frame)
+        try:
+            conn.execute(
+                f"INSERT OR REPLACE INTO {table} SELECT * FROM {view}"
+            )
+        finally:
+            conn.unregister(view)
+
+    conn.execute("BEGIN TRANSACTION")
+    try:
+        insert_seed_frame("series", series_frame)
+        insert_seed_frame("observations", observations_frame)
+        insert_seed_frame("forecasts", forecasts_frame)
+        insert_seed_frame("calendar_events", events_frame)
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return {
+        "series": len(series_rows),
+        "observations": len(observation_rows),
+        "forecasts": len(forecast_rows),
+        "events": len(event_rows),
+    }
+
 def init_database(
-    db_path: Path | None = None, *, purge_sample: bool = False
+    db_path: Path | None = None,
+    *,
+    purge_sample: bool = False,
+    seed_json: Path | None = None,
 ) -> dict[str, object]:
     target = Path(db_path) if db_path is not None else default_db_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     schema = SCHEMA_SQL.replace("CREATE OR REPLACE TABLE", "CREATE TABLE IF NOT EXISTS")
     purged = 0
+    seeded: dict[str, int] | None = None
     with open_database(target) as conn:
         conn.execute(schema)
         if purge_sample:
@@ -643,7 +853,12 @@ def init_database(
             except Exception:
                 conn.execute("ROLLBACK")
                 raise
-    return {"db": str(target), "purged_sample_series": purged}
+        if seed_json is not None:
+            seeded = _load_seed_snapshot(conn, Path(seed_json))
+    result: dict[str, object] = {"db": str(target), "purged_sample_series": purged}
+    if seeded is not None:
+        result["seeded"] = seeded
+    return result
 
 
 def run_seed(

@@ -182,6 +182,63 @@ fn sku_watchlist_path() -> PathBuf {
         .unwrap_or_else(|| repo_root().join(".cache").join("sku-watchlist.json"))
 }
 
+fn sku_watchlist_sync_path() -> PathBuf {
+    sku_watchlist_path().with_file_name("sku-watchlist.synced.json")
+}
+
+fn read_sku_sync_ids(path: &Path) -> Option<HashSet<String>> {
+    let text = fs::read_to_string(path).ok()?;
+    let ids: Vec<String> = serde_json::from_str(&text).ok()?;
+    Some(ids.into_iter().collect())
+}
+
+fn write_sku_sync_ids(path: &Path, ids: &[String]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("failed to create watchlist sync directory: {error}"))?;
+    }
+    let text = serde_json::to_string(ids)
+        .map_err(|error| format!("failed to serialize watchlist sync baseline: {error}"))?;
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, text).map_err(|error| format!("failed to write watchlist sync baseline: {error}"))?;
+    fs::rename(&temp, path).map_err(|error| format!("failed to save watchlist sync baseline: {error}"))
+}
+
+fn reconcile_sku_items(
+    local: &[SkuWatchlistItem],
+    remote: &[SkuWatchlistItem],
+    baseline: Option<&HashSet<String>>,
+) -> Vec<SkuWatchlistItem> {
+    let remote_ids: HashSet<&str> = remote.iter().map(|item| item.series_id.as_str()).collect();
+    let mut merged: Vec<SkuWatchlistItem> = local
+        .iter()
+        .filter(|item| {
+            !baseline.is_some_and(|known| {
+                known.contains(item.series_id.as_str())
+                    && !remote_ids.contains(item.series_id.as_str())
+            })
+        })
+        .cloned()
+        .collect();
+    for item in remote {
+        let is_remote_addition = baseline.is_none_or(|known| !known.contains(item.series_id.as_str()));
+        if !is_remote_addition {
+            continue;
+        }
+        if merged.len() >= MAX_WATCHLIST_ITEMS {
+            break;
+        }
+        if merged
+            .iter()
+            .any(|existing| existing.series_id == item.series_id || existing.url == item.url)
+        {
+            continue;
+        }
+        merged.push(item.clone());
+    }
+    merged
+}
+
 fn slugify_sku_title(title: &str) -> String {
     let mut slug = String::new();
     let mut prev_dash = false;
@@ -748,24 +805,42 @@ pub(crate) fn sku_watchlist_snapshot_items() -> Vec<SkuWatchlistItem> {
         .unwrap_or_default()
 }
 
-fn merge_remote_sku_items(remote: Vec<SkuWatchlistItem>) -> Result<(usize, usize), String> {
-    let (path, mut items) = ensure_sku_watchlist()?;
-    let mut added = 0usize;
-    for item in remote {
-        validate_sku_item(&item)?;
-        if items.len() >= MAX_WATCHLIST_ITEMS {
-            break;
-        }
-        if items.iter().any(|existing| existing.series_id == item.series_id || existing.url == item.url) {
-            continue;
-        }
-        items.push(item);
-        added += 1;
+pub(crate) fn mark_sku_watchlist_synced(items: &[SkuWatchlistItem]) {
+    let ids: Vec<String> = items.iter().map(|item| item.series_id.clone()).collect();
+    if let Err(error) = write_sku_sync_ids(&sku_watchlist_sync_path(), &ids) {
+        eprintln!("failed to record synced SKU watchlist baseline: {error}");
     }
-    if added > 0 {
-        write_sku_watchlist(&path, &items)?;
+}
+
+pub(crate) fn clear_sku_sync_baseline() {
+    let path = sku_watchlist_sync_path();
+    if path.is_file() {
+        let _ = fs::remove_file(path);
     }
-    Ok((added, items.len()))
+}
+
+fn merge_remote_sku_items(remote: Vec<SkuWatchlistItem>) -> Result<(usize, usize, usize), String> {
+    for item in &remote {
+        validate_sku_item(item)?;
+    }
+    let (path, items) = ensure_sku_watchlist()?;
+    let baseline_path = sku_watchlist_sync_path();
+    let baseline = read_sku_sync_ids(&baseline_path);
+    let merged = reconcile_sku_items(&items, &remote, baseline.as_ref());
+    let added = merged
+        .iter()
+        .filter(|item| !items.iter().any(|existing| existing.series_id == item.series_id))
+        .count();
+    let removed = items
+        .iter()
+        .filter(|item| !merged.iter().any(|existing| existing.series_id == item.series_id))
+        .count();
+    if added > 0 || removed > 0 {
+        write_sku_watchlist(&path, &merged)?;
+    }
+    let remote_ids: Vec<String> = remote.into_iter().map(|item| item.series_id).collect();
+    write_sku_sync_ids(&baseline_path, &remote_ids)?;
+    Ok((added, removed, merged.len()))
 }
 
 #[tauri::command]
@@ -793,8 +868,8 @@ pub(crate) fn pull_remote_sku_watchlist() -> Result<Value, String> {
             remote.push(item);
         }
     }
-    let (added, total) = merge_remote_sku_items(remote)?;
-    Ok(json!({ "added": added, "total": total }))
+    let (added, removed, total) = merge_remote_sku_items(remote)?;
+    Ok(json!({ "added": added, "removed": removed, "total": total }))
 }
 
 #[cfg(test)]
@@ -878,9 +953,31 @@ mod tests {
     }
 
     #[test]
+    fn reconcile_applies_remote_additions_and_removals() {
+        let item = |id: &str| SkuWatchlistItem {
+            series_id: format!("c:sku:{id}"),
+            title: id.to_string(),
+            unit: "IDR/pcs".to_string(),
+            url: format!("https://example.test/{id}"),
+            category: "makanan & minuman".to_string(),
+        };
+        let a = item("a");
+        let b = item("b");
+        let c = item("c");
+        let local = vec![a.clone(), b.clone()];
+        let baseline: HashSet<String> = [a.series_id.clone(), b.series_id.clone()].into_iter().collect();
+        let remote = vec![a.clone(), c.clone()];
+        let merged = reconcile_sku_items(&local, &remote, Some(&baseline));
+        let ids: Vec<&str> = merged.iter().map(|entry| entry.series_id.as_str()).collect();
+        assert_eq!(ids, vec!["c:sku:a", "c:sku:c"]);
+        let union = reconcile_sku_items(&local, &remote, None);
+        assert_eq!(union.len(), 3);
+    }
+
+    #[test]
     fn default_watchlist_covers_four_categories() {
         let items = parse_watchlist_text(DEFAULT_WATCHLIST).expect("default watchlist");
-        assert_eq!(items.len(), 4);
+        assert_eq!(items.len(), 12);
         let categories: HashSet<&str> = items.iter().map(|item| item.category.as_str()).collect();
         for category in SKU_CATEGORIES {
             assert!(categories.contains(category), "missing category {category}");

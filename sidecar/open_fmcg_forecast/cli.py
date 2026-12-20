@@ -87,9 +87,17 @@ def init_main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Hapus seri sampel (sample)/(seed demo) setelah inisialisasi schema.",
     )
+    parser.add_argument(
+        "--seed-json",
+        type=Path,
+        default=None,
+        help="Impor snapshot dashboard berisi data nyata ke database yang baru dibuat.",
+    )
     args = parser.parse_args(argv)
     try:
-        summary = init_database(args.db, purge_sample=args.purge_sample)
+        summary = init_database(
+            args.db, purge_sample=args.purge_sample, seed_json=args.seed_json
+        )
     except CLI_ERRORS as error:
         print(f"init failed: {error}", file=sys.stderr)
         return 1

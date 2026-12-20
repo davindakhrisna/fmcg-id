@@ -1,30 +1,86 @@
 [
-	{
-		"series_id": "c:sku:mamypoko-pants-x-tra-kering-l-42",
-		"title": "MamyPoko Pants X-tra Kering L42",
-		"unit": "IDR/pack",
-		"url": "https://www.tokopedia.com/mamypokoofficial/mamypoko-pants-x-tra-kering-l-42-popok-celana",
-		"category": "ibu & bayi"
-	},
-	{
-		"series_id": "c:sku:indomie-goreng-85g",
-		"title": "Indomie Goreng Spesial 85g",
-		"unit": "IDR/pcs",
-		"url": "https://www.tokopedia.com/sayurbox/sayurbox-indomie-goreng-spesial-plus-85-gram-1729384251356906644",
-		"category": "makanan & minuman"
-	},
-	{
-		"series_id": "c:sku:promag-tablet-10-tablet",
-		"title": "Promag Tablet 10 Tablet",
-		"unit": "IDR/pack",
-		"url": "https://www.tokopedia.com/apotekmuliasehattalang/promag-tablet-1-blister-10-tablet",
-		"category": "kesehatan"
-	},
-	{
-		"series_id": "c:sku:wardah-lightening-micellar-water-100ml",
-		"title": "Wardah Lightening Oil-Infused Micellar Water 100ml",
-		"unit": "IDR/botol",
-		"url": "https://www.tokopedia.com/watsons-indonesia-official-store/wardah-lightening-oil-infused-micellar-water-100ml",
-		"category": "kecantikan"
-	}
+  {
+    "series_id": "c:sku:indomie-goreng-special-85gram",
+    "title": "Indomie Goreng Special Mie Instan 85gram",
+    "unit": "IDR/pcs",
+    "url": "https://www.astronauts.id/p/indomie-goreng-special-mie-instan-85gram",
+    "category": "makanan & minuman"
+  },
+  {
+    "series_id": "c:sku:indomie-kuah-ayam-bawang-69gram",
+    "title": "Indomie Kuah Ayam Bawang Mie Instan 69gram",
+    "unit": "IDR/pcs",
+    "url": "https://www.astronauts.id/p/indomie-kuah-ayam-bawang-mie-instan-69gram",
+    "category": "makanan & minuman"
+  },
+  {
+    "series_id": "c:sku:sosro-tehbotol-original-350ml",
+    "title": "Sosro Tehbotol Original Botol 350ml",
+    "unit": "IDR/botol",
+    "url": "https://www.astronauts.id/p/sosro-tehbotol-original-botol-350ml",
+    "category": "makanan & minuman"
+  },
+  {
+    "series_id": "c:sku:wardah-perfect-bright-micellar-water-100ml",
+    "title": "Wardah Perfect Bright Tone Up Micellar Water 100ml",
+    "unit": "IDR/botol",
+    "url": "https://www.astronauts.id/p/wardah-perfect-bright-tone-up-micellar-water-100ml-13960",
+    "category": "kecantikan"
+  },
+  {
+    "series_id": "c:sku:garnier-micellar-water-vitamin-c-125ml",
+    "title": "Garnier Micellar Cleansing Water Vitamin C 125ml",
+    "unit": "IDR/botol",
+    "url": "https://www.astronauts.id/p/garnier-micellar-cleansing-water-vitamin-c-125ml",
+    "category": "kecantikan"
+  },
+  {
+    "series_id": "c:sku:wardah-uv-shield-airy-smooth-25ml",
+    "title": "Wardah UV Shield Airy Smooth Sunscreen Serum SPF 50 PA++++ 25ml",
+    "unit": "IDR/pcs",
+    "url": "https://www.astronauts.id/p/wardah-uv-shield-airy-smooth-sunscreen-serum-spf-50-pa-25ml-47855",
+    "category": "kecantikan"
+  },
+  {
+    "series_id": "c:sku:promag-obat-maag-strip-10-tablet",
+    "title": "Promag Obat Maag Strip 10 Tablet",
+    "unit": "IDR/pack",
+    "url": "https://www.astronauts.id/p/promag-obat-maag-strip-1pcs",
+    "category": "kesehatan"
+  },
+  {
+    "series_id": "c:sku:promag-tablet-kunyah-30-tablet",
+    "title": "Promag Tablet Kunyah 3 Blister 30 Tablet",
+    "unit": "IDR/pack",
+    "url": "https://www.astronauts.id/p/promag-tablet-kunyah-isi-3-blister-30-tablet-1pcs-29431",
+    "category": "kesehatan"
+  },
+  {
+    "series_id": "c:sku:betadine-antiseptic-solution-15ml",
+    "title": "Betadine Antiseptic Solution Obat Luka 15ml",
+    "unit": "IDR/botol",
+    "url": "https://www.astronauts.id/p/betadine-antiseptic-solution-obat-luka-15ml-33744",
+    "category": "kesehatan"
+  },
+  {
+    "series_id": "c:sku:mamypoko-xtra-kering-pants-l42",
+    "title": "MamyPoko X-Tra Kering Pants Diapers L42 1pack",
+    "unit": "IDR/pack",
+    "url": "https://www.astronauts.id/p/mamypoko-xtra-kering-pants-diapers-l42-1pack",
+    "category": "ibu & bayi"
+  },
+  {
+    "series_id": "c:sku:mamypoko-xtra-kering-pants-m48",
+    "title": "MamyPoko X-Tra Kering Pants Diapers M48 1pack",
+    "unit": "IDR/pack",
+    "url": "https://www.astronauts.id/p/mamypoko-xtra-kering-pants-diapers-m48-1pack-11436",
+    "category": "ibu & bayi"
+  },
+  {
+    "series_id": "c:sku:zwitsal-kids-2in1-body-wash-280ml",
+    "title": "Zwitsal Kids 2in1 Body Wash Natural and Nourish 280ml",
+    "unit": "IDR/botol",
+    "url": "https://www.astronauts.id/p/zwitsal-kids-2in1-body-wash-natural-and-nourish-sabun-mandi-anak-280ml",
+    "category": "ibu & bayi"
+  }
 ]

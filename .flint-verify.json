@@ -1,0 +1,24 @@
+{
+	"runtimeChecks": [
+		{
+			"label": "sidecar-tests",
+			"cmd": "uv",
+			"args": ["run", "--project", "sidecar", "pytest", "-q"]
+		},
+		{
+			"label": "worker-tests",
+			"cmd": "npm",
+			"args": ["test", "--prefix", "worker"]
+		},
+		{
+			"label": "desktop-tests",
+			"cmd": "npm",
+			"args": ["test", "--prefix", "desktop", "--", "--reporter=dot"]
+		},
+		{
+			"label": "rust-tests",
+			"cmd": "cargo",
+			"args": ["test", "--manifest-path", "desktop/src-tauri/Cargo.toml"]
+		}
+	]
+}

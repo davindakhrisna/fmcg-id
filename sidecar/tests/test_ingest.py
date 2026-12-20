@@ -1039,3 +1039,25 @@ def test_ingest_financials_reports_partial_failures_and_unknown_tickers(
     code = main(["financials", "--tickers", "NOPE"])
     assert code == 1
     assert "ingest failed" in capsys.readouterr().err
+
+
+def test_default_watchlist_seed_has_twelve_items() -> None:
+    from collections import Counter
+
+    path = Path(__file__).resolve().parents[2] / "data" / "sku-watchlist.default.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert isinstance(raw, list)
+    assert len(raw) == 12
+    counts = Counter(item["category"] for item in raw)
+    assert counts == {
+        "makanan & minuman": 3,
+        "kecantikan": 3,
+        "kesehatan": 3,
+        "ibu & bayi": 3,
+    }
+    units = {"IDR/pcs", "IDR/botol", "IDR/pack", "IDR/karton", "IDR/kg", "IDR/liter"}
+    for item in raw:
+        assert item["unit"] in units
+        assert item["url"].startswith("https://www.astronauts.id/p/")
+    entries = load_watchlist(path)
+    assert len(entries) == 12
