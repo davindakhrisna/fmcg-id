@@ -40,8 +40,6 @@ node scripts/dev.mjs web
 4. Buka `Lintas seri` untuk perbandingan seri, ringkasan lensa, dan margin emiten.
 5. Buka `Pengaturan` untuk model, sinkronisasi cloud, BPS key, dan info runtime lokal.
 
-Database lokal dan konfigurasi tersimpan di folder proyek dan tidak ikut git. Snapshot lokal hanya dikirim ke Cloudflare jika kamu menjalankan setup Worker atau menekan `Push snapshot`.
-
 Database baru selalu kosong. Isi data nyata dari folder `sidecar`:
 
 ```bash

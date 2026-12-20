@@ -70,7 +70,6 @@ def test_readme_and_english_docs_layout() -> None:
     assert "docs/README.md" in readme
     assert "## Penggunaan singkat" in readme
     assert "## Setup API keys" in readme
-    assert "Snapshot lokal hanya dikirim ke Cloudflare" in readme
     assert "docs/DEVELOPMENT.md" in readme
     for char in BANNED_CHARS:
         assert char not in readme
