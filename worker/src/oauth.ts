@@ -135,9 +135,106 @@ function htmlResponse(
 	return c.html(body, status);
 }
 
-function page(title: string, body: string): string {
+type OAuthLocale = "id" | "en";
+
+const OAUTH_COPY = {
+	id: {
+		authorizeTitle: "Open FMCG: Otorisasi",
+		heading: "Izinkan akses",
+		access: (client: string, scope: string) =>
+			`<strong>${escapeHtml(client)}</strong> meminta akses ke snapshot data FMCG Indonesia dan pengelolaan SKU Watchlist (scope <code>${scope}</code>).`,
+		redirectLabel: "Kode otorisasi akan dikirim ke:",
+		newClientWarning:
+			"Aplikasi ini baru terdaftar. Pastikan kamu memang sedang menghubungkan klien MCP milikmu sendiri.",
+		passwordLabel: "Owner password",
+		approve: "Setujui akses",
+		clientLabel: "Klien",
+		errorHeading: "Permintaan tidak valid",
+		errorBack:
+			"Kembali ke aplikasi yang meminta otorisasi lalu ulangi proses koneksi.",
+		rateLimitedAuthorize:
+			"Terlalu banyak permintaan otorisasi. Coba lagi nanti.",
+		originMismatch: "Origin tidak cocok dengan server",
+		crossSite: "Permintaan lintas-situs ditolak",
+		invalidBody: "Body permintaan tidak valid atau terlalu besar",
+		tooManyAttempts:
+			"Terlalu banyak percobaan. Tunggu beberapa menit lalu coba lagi.",
+		wrongPassword: "Password salah. Coba lagi.",
+	},
+	en: {
+		authorizeTitle: "Open FMCG: Authorize",
+		heading: "Authorize access",
+		access: (client: string, scope: string) =>
+			`<strong>${escapeHtml(client)}</strong> requests access to the Indonesian FMCG data snapshot and SKU Watchlist management (scope <code>${scope}</code>).`,
+		redirectLabel: "Authorization code will be sent to:",
+		newClientWarning:
+			"This app is newly registered. Make sure you are connecting your own MCP client.",
+		passwordLabel: "Owner password",
+		approve: "Approve access",
+		clientLabel: "Client",
+		errorHeading: "Invalid request",
+		errorBack:
+			"Go back to the app requesting authorization and try connecting again.",
+		rateLimitedAuthorize:
+			"Too many authorization requests. Try again later.",
+		originMismatch: "Origin does not match the server",
+		crossSite: "Cross-site request rejected",
+		invalidBody: "Request body is invalid or too large",
+		tooManyAttempts: "Too many attempts. Wait a few minutes and try again.",
+		wrongPassword: "Wrong password. Try again.",
+	},
+} as const;
+
+function parseExplicitLocale(value: unknown): OAuthLocale | null {
+	if (typeof value !== "string") return null;
+	const normalized = value.trim().toLowerCase();
+	return normalized === "id" || normalized === "en" ? normalized : null;
+}
+
+function localeFromAcceptLanguage(header: string | undefined): OAuthLocale {
+	if (!header) return "en";
+	const entries = header
+		.split(",")
+		.map((part, index) => {
+			const [rawLanguage, ...params] = part.trim().split(";");
+			let quality = 1;
+			for (const param of params) {
+				const match = /^q=([0-9.]+)$/i.exec(param.trim());
+				if (match) quality = Number(match[1]);
+			}
+			return {
+				language: (rawLanguage ?? "").trim().toLowerCase(),
+				quality: Number.isFinite(quality) ? quality : 0,
+				index,
+			};
+		})
+		.filter((entry) => entry.language && entry.quality > 0)
+		.sort((a, b) => b.quality - a.quality || a.index - b.index);
+	for (const entry of entries) {
+		if (entry.language === "id" || entry.language.startsWith("id-")) {
+			return "id";
+		}
+		if (entry.language === "en" || entry.language.startsWith("en-")) {
+			return "en";
+		}
+	}
+	return "en";
+}
+
+function resolveOAuthLocale(
+	c: AppContext,
+	body?: Record<string, unknown> | null,
+): OAuthLocale {
+	const explicit =
+		parseExplicitLocale(c.req.query("lang")) ??
+		parseExplicitLocale(body?.lang);
+	if (explicit) return explicit;
+	return localeFromAcceptLanguage(c.req.header("accept-language"));
+}
+
+function page(title: string, body: string, locale: OAuthLocale): string {
 	return `<!doctype html>
-<html lang="id">
+<html lang="${locale}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -147,7 +244,12 @@ function page(title: string, body: string): string {
 * { box-sizing: border-box; }
 body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--ink); color: var(--text); font: 13.5px/1.45 ui-sans-serif, system-ui, sans-serif; padding: 24px; }
 main { width: 100%; max-width: 420px; padding: 28px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.topline { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .brand { font-size: 11px; letter-spacing: 0.01em; color: var(--amber); font-weight: 500; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.lang { display: flex; gap: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+.lang a { color: var(--muted); text-decoration: none; border-bottom: 1px solid transparent; padding-bottom: 2px; }
+.lang a.active { color: var(--amber); border-bottom-color: var(--amber); }
+.lang a:hover { color: var(--text); }
 h1 { margin: 10px 0 8px; font-family: ui-sans-serif, system-ui, sans-serif; font-size: 26px; font-weight: 600; line-height: 1.12; letter-spacing: -0.02em; color: var(--text); }
 p { margin: 0 0 14px; color: var(--text-2); font-size: 13.5px; line-height: 1.45; }
 strong { color: var(--text); }
@@ -172,8 +274,10 @@ code { color: var(--text); word-break: break-all; font-family: ui-monospace, SFM
 function renderLoginPage(
 	params: AuthorizeParams,
 	ctx: AuthorizeContext,
+	locale: OAuthLocale,
 	error?: string,
 ): string {
+	const copy = OAUTH_COPY[locale];
 	const hidden = (
 		[
 			"response_type",
@@ -191,34 +295,56 @@ function renderLoginPage(
 				`<input type="hidden" name="${name}" value="${escapeHtml(params[name])}">`,
 		)
 		.join("");
+	const languageQuery = (value: OAuthLocale) => {
+		const query = new URLSearchParams({
+			response_type: params.response_type,
+			client_id: params.client_id,
+			redirect_uri: params.redirect_uri,
+			code_challenge: params.code_challenge,
+			code_challenge_method: params.code_challenge_method,
+			state: params.state,
+			scope: params.scope,
+			resource: params.resource,
+			lang: value,
+		});
+		return `/oauth/authorize?${query.toString()}`;
+	};
 	const createdMs = Date.parse(ctx.clientCreatedAt);
 	const isNew =
 		Number.isFinite(createdMs) && Date.now() - createdMs < 60 * 60 * 1000;
 	return page(
-		"Open FMCG: Authorize",
-		`<div class="brand">Open FMCG | Serverless MCP</div>
-<h1>Izinkan akses</h1>
-<p><strong>${escapeHtml(ctx.clientName)}</strong> meminta akses ke snapshot data FMCG Indonesia dan pengelolaan SKU Watchlist (scope <code>${SCOPE}</code>).</p>
-<div class="redirect">Kode otorisasi akan dikirim ke:<code>${escapeHtml(ctx.redirectUri)}</code></div>
-${isNew ? `<div class="warn">Aplikasi ini baru terdaftar. Pastikan kamu memang sedang menghubungkan klien MCP milikmu sendiri.</div>` : ""}
+		copy.authorizeTitle,
+		`<div class="topline"><div class="brand">Open FMCG | Serverless MCP</div><div class="lang"><a href="${escapeHtml(languageQuery("id"))}"${locale === "id" ? ' class="active"' : ""}>ID</a><a href="${escapeHtml(languageQuery("en"))}"${locale === "en" ? ' class="active"' : ""}>EN</a></div></div>
+<h1>${copy.heading}</h1>
+<p>${copy.access(ctx.clientName, SCOPE)}</p>
+<div class="redirect">${copy.redirectLabel}<code>${escapeHtml(ctx.redirectUri)}</code></div>
+${isNew ? `<div class="warn">${copy.newClientWarning}</div>` : ""}
 ${error ? `<div class="error">${escapeHtml(error)}</div>` : ""}
 <form method="post" action="/oauth/authorize">
 ${hidden}
-<label for="password">Owner password</label>
+<input type="hidden" name="lang" value="${locale}">
+<label for="password">${copy.passwordLabel}</label>
 <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
-<button type="submit">Setujui akses</button>
+<button type="submit">${copy.approve}</button>
 </form>
-<div class="meta">Client: <code>${escapeHtml(ctx.clientId)}</code></div>`,
+<div class="meta">${copy.clientLabel}: <code>${escapeHtml(ctx.clientId)}</code></div>`,
+		locale,
 	);
 }
 
-function renderErrorPage(error: string, description: string): string {
+function renderErrorPage(
+	error: string,
+	description: string,
+	locale: OAuthLocale,
+): string {
+	const copy = OAUTH_COPY[locale];
 	return page(
 		"Open FMCG: OAuth error",
 		`<div class="brand">Open FMCG | OAuth</div>
-<h1>Permintaan tidak valid</h1>
+<h1>${copy.errorHeading}</h1>
 <div class="error"><strong>${escapeHtml(error)}</strong><br>${escapeHtml(description)}</div>
-<p>Kembali ke aplikasi yang meminta otorisasi lalu ulangi proses koneksi.</p>`,
+<p>${copy.errorBack}</p>`,
+		locale,
 	);
 }
 
@@ -759,6 +885,7 @@ oauthRoutes.post("/oauth/register", async (c) => {
 });
 
 oauthRoutes.get("/oauth/authorize", async (c) => {
+	const locale = resolveOAuthLocale(c);
 	const limit = await rateLimitHit(
 		c.env,
 		`authorize-get:${clientIp(c.req.raw)}`,
@@ -771,7 +898,8 @@ oauthRoutes.get("/oauth/authorize", async (c) => {
 			c,
 			renderErrorPage(
 				"too_many_requests",
-				"Terlalu banyak permintaan otorisasi. Coba lagi nanti.",
+				OAUTH_COPY[locale].rateLimitedAuthorize,
+				locale,
 			),
 			429,
 		);
@@ -783,7 +911,7 @@ oauthRoutes.get("/oauth/authorize", async (c) => {
 	if (!clientResult.ok) {
 		return htmlResponse(
 			c,
-			renderErrorPage(clientResult.error, clientResult.description),
+			renderErrorPage(clientResult.error, clientResult.description, locale),
 			400,
 		);
 	}
@@ -801,10 +929,11 @@ oauthRoutes.get("/oauth/authorize", async (c) => {
 			validated.description,
 		);
 	}
-	return htmlResponse(c, renderLoginPage(params, validated.ctx));
+	return htmlResponse(c, renderLoginPage(params, validated.ctx, locale));
 });
 
 oauthRoutes.post("/oauth/authorize", async (c) => {
+	const initialLocale = resolveOAuthLocale(c);
 	const limit = await rateLimitHit(
 		c.env,
 		`authorize-post:${clientIp(c.req.raw)}`,
@@ -817,7 +946,8 @@ oauthRoutes.post("/oauth/authorize", async (c) => {
 			c,
 			renderErrorPage(
 				"too_many_requests",
-				"Terlalu banyak permintaan otorisasi. Coba lagi nanti.",
+				OAUTH_COPY[initialLocale].rateLimitedAuthorize,
+				initialLocale,
 			),
 			429,
 		);
@@ -827,7 +957,11 @@ oauthRoutes.post("/oauth/authorize", async (c) => {
 	if (requestOriginHeader && requestOriginHeader !== origin) {
 		return htmlResponse(
 			c,
-			renderErrorPage("invalid_request", "Origin tidak cocok dengan server"),
+			renderErrorPage(
+				"invalid_request",
+				OAUTH_COPY[initialLocale].originMismatch,
+				initialLocale,
+			),
 			403,
 		);
 	}
@@ -835,7 +969,11 @@ oauthRoutes.post("/oauth/authorize", async (c) => {
 	if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
 		return htmlResponse(
 			c,
-			renderErrorPage("invalid_request", "Permintaan lintas-situs ditolak"),
+			renderErrorPage(
+				"invalid_request",
+				OAUTH_COPY[initialLocale].crossSite,
+				initialLocale,
+			),
 			403,
 		);
 	}
@@ -846,19 +984,21 @@ oauthRoutes.post("/oauth/authorize", async (c) => {
 			c,
 			renderErrorPage(
 				parsed.status === 413 ? "payload_too_large" : "invalid_request",
-				"Body permintaan tidak valid atau terlalu besar",
+				OAUTH_COPY[initialLocale].invalidBody,
+				initialLocale,
 			),
 			parsed.status === 413 ? 413 : 400,
 		);
 	}
 	const body = parsed.body;
+	const locale = resolveOAuthLocale(c, body);
 	const params = readAuthorizeParams(body);
 	const db = drizzle(c.env.DB);
 	const clientResult = await checkClientAndRedirect(db, params);
 	if (!clientResult.ok) {
 		return htmlResponse(
 			c,
-			renderErrorPage(clientResult.error, clientResult.description),
+			renderErrorPage(clientResult.error, clientResult.description, locale),
 			400,
 		);
 	}
@@ -885,6 +1025,7 @@ oauthRoutes.post("/oauth/authorize", async (c) => {
 			renderErrorPage(
 				"server_error",
 				"OWNER_PASSWORD secret is not configured on the Worker",
+				locale,
 			),
 			500,
 		);
@@ -905,7 +1046,8 @@ oauthRoutes.post("/oauth/authorize", async (c) => {
 			renderLoginPage(
 				params,
 				ctx,
-				"Terlalu banyak percobaan. Tunggu beberapa menit lalu coba lagi.",
+				locale,
+				OAUTH_COPY[locale].tooManyAttempts,
 			),
 			429,
 		);
@@ -919,7 +1061,7 @@ oauthRoutes.post("/oauth/authorize", async (c) => {
 	if (!timingSafeEqual(expectedHash, providedHash)) {
 		return htmlResponse(
 			c,
-			renderLoginPage(params, ctx, "Password salah. Coba lagi."),
+			renderLoginPage(params, ctx, locale, OAUTH_COPY[locale].wrongPassword),
 			401,
 		);
 	}

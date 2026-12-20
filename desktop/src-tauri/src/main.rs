@@ -298,6 +298,37 @@ fn sync_url() -> String {
         .to_string()
 }
 
+fn sync_url_host(sync_base: &str) -> Option<String> {
+    let rest = sync_base
+        .strip_prefix("https://")
+        .or_else(|| sync_base.strip_prefix("http://"))
+        .unwrap_or(sync_base);
+    let host = rest.split('/').next().unwrap_or_default().trim();
+    (!host.is_empty()).then(|| host.to_string())
+}
+
+fn worker_metadata_from_sync_url(sync_base: &str) -> (Option<String>, Option<String>) {
+    let Some(host) = sync_url_host(sync_base) else {
+        return (None, None);
+    };
+    let Some(prefix) = host.strip_suffix(".workers.dev") else {
+        return (None, None);
+    };
+    let labels: Vec<&str> = prefix.split('.').collect();
+    if labels.len() == 2 && !labels[0].is_empty() && !labels[1].is_empty() {
+        (Some(labels[0].to_string()), Some(labels[1].to_string()))
+    } else {
+        (None, None)
+    }
+}
+
+fn is_local_sync_url(sync_base: &str) -> bool {
+    let Some(host) = sync_url_host(sync_base) else {
+        return false;
+    };
+    host.starts_with("127.0.0.1:") || host.starts_with("localhost:") || host.starts_with("[::1]:")
+}
+
 fn sync_token() -> Result<String, String> {
     if let Ok(token) = std::env::var("OPEN_FMCG_SYNC_TOKEN") {
         if !token.is_empty() {
@@ -867,6 +898,27 @@ fn get_app_info(app: tauri::AppHandle) -> Value {
         .or_else(|| config.sync_token.clone().filter(|value| !value.is_empty()))
         .is_some();
     let sync_base = sync_url();
+    let local_sync = is_local_sync_url(&sync_base);
+    let (url_script_name, url_subdomain) = worker_metadata_from_sync_url(&sync_base);
+    let script_name = config.script_name.clone().or_else(|| {
+        if local_sync {
+            Some("open-fmcg".to_string())
+        } else {
+            url_script_name
+        }
+    });
+    let subdomain = config.subdomain.clone().or_else(|| {
+        if local_sync {
+            sync_url_host(&sync_base)
+        } else {
+            url_subdomain
+        }
+    });
+    let owner_password = config.owner_password.clone().or_else(|| {
+        std::env::var("OPEN_FMCG_OWNER_PASSWORD")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    });
     let api_token_saved = SESSION_API_TOKEN
         .lock()
         .ok()
@@ -892,11 +944,11 @@ fn get_app_info(app: tauri::AppHandle) -> Value {
         "cloud_configured": cloud_configured,
         "mcp_url": format!("{sync_base}/mcp"),
         "oauth_url": format!("{sync_base}/oauth/authorize"),
-        "owner_password": config.owner_password,
+        "owner_password": owner_password,
         "account_id": config.account_id,
         "database_id": config.database_id,
-        "script_name": config.script_name,
-        "subdomain": config.subdomain,
+        "script_name": script_name,
+        "subdomain": subdomain,
         "api_token_saved": api_token_saved,
         "bps_key_saved": config
             .bps_api_key
@@ -1920,6 +1972,25 @@ mod tests {
         assert!(open_url("file:///etc/passwd".to_string()).is_err());
         assert!(open_url("https://example.com/\n".to_string()).is_err());
         assert!(open_url("https://example.com/a\u{0000}b".to_string()).is_err());
+    }
+
+    #[test]
+    fn sync_url_metadata_handles_workers_dev_and_local_dev() {
+        assert_eq!(
+            worker_metadata_from_sync_url("https://open-fmcg.arpeggio-gns.workers.dev"),
+            (Some("open-fmcg".to_string()), Some("arpeggio-gns".to_string()))
+        );
+        assert_eq!(
+            worker_metadata_from_sync_url("http://127.0.0.1:8787"),
+            (None, None)
+        );
+        assert_eq!(
+            sync_url_host("http://127.0.0.1:8787/"),
+            Some("127.0.0.1:8787".to_string())
+        );
+        assert!(is_local_sync_url("http://127.0.0.1:8787"));
+        assert!(is_local_sync_url("http://localhost:8787"));
+        assert!(!is_local_sync_url("https://open-fmcg.arpeggio-gns.workers.dev"));
     }
 
     #[test]

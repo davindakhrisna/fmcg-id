@@ -10,6 +10,7 @@ import {
 import { formatTimestampWib } from "../lib/format";
 import { type Locale, t } from "../lib/i18n";
 import {
+	isLocalSyncUrl,
 	resolveOwnerPassword,
 	serviceStateClass,
 	serviceStateKey as serviceStateKeyFor,
@@ -89,6 +90,7 @@ $effect(() => {
 let configured = $derived(Boolean(appInfo?.cloud_configured));
 let ownerPassword = $derived(resolveOwnerPassword(cloudSetupResult, appInfo));
 let serviceStateKey = $derived(serviceStateKeyFor(configured, cloudState));
+let localDevSync = $derived(isLocalSyncUrl(appInfo?.sync_url));
 let syncTime = $derived(
 	cloud?.synced_at ? formatTimestampWib(cloud.synced_at, locale) : "-",
 );
@@ -306,11 +308,17 @@ async function copyValue(field: string, value: string | null | undefined) {
 					</div>
 					<div>
 						<dt>{t(locale, "settings.accountId")}</dt>
-						<dd class="mono">{appInfo?.account_id ?? "-"}</dd>
+						<dd class="mono">
+							{appInfo?.account_id ??
+								(localDevSync ? t(locale, "settings.localDevAccount") : "-")}
+						</dd>
 					</div>
 					<div>
 						<dt>{t(locale, "settings.databaseId")}</dt>
-						<dd class="mono">{appInfo?.database_id ?? "-"}</dd>
+						<dd class="mono">
+							{appInfo?.database_id ??
+								(localDevSync ? t(locale, "settings.localDevDatabase") : "-")}
+						</dd>
 					</div>
 					<div>
 						<dt>{t(locale, "settings.subdomain")}</dt>

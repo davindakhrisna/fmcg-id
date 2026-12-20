@@ -588,6 +588,50 @@ async function main() {
 		);
 		assert.ok(confidentialClient.client_secret);
 
+		const localePair = pkce();
+		const localeParams = new URLSearchParams({
+			response_type: "code",
+			client_id: publicClient.client_id,
+			redirect_uri: redirectUri,
+			code_challenge: localePair.challenge,
+			code_challenge_method: "S256",
+			state: "locale-state",
+			scope: "mcp:read",
+			resource,
+		});
+		const indonesianPage = await fetch(
+			`${base}/oauth/authorize?${localeParams}`,
+			{ headers: { "Accept-Language": "id-ID,id;q=0.9,en;q=0.8" } },
+		);
+		assert.equal(indonesianPage.status, 200);
+		const indonesianHtml = await indonesianPage.text();
+		assert.match(indonesianHtml, /<html lang="id">/);
+		assert.match(indonesianHtml, /Izinkan akses/);
+		assert.match(indonesianHtml, /Setujui akses/);
+		assert.match(indonesianHtml, /name="lang" value="id"/);
+
+		const englishPage = await fetch(
+			`${base}/oauth/authorize?${localeParams}`,
+			{ headers: { "Accept-Language": "en-US,en;q=0.9,id;q=0.8" } },
+		);
+		assert.equal(englishPage.status, 200);
+		const englishHtml = await englishPage.text();
+		assert.match(englishHtml, /<html lang="en">/);
+		assert.match(englishHtml, /Authorize access/);
+		assert.match(englishHtml, /Approve access/);
+		assert.match(englishHtml, /name="lang" value="en"/);
+		assert.doesNotMatch(englishHtml, /Izinkan akses/);
+
+		localeParams.set("lang", "id");
+		const overridePage = await fetch(
+			`${base}/oauth/authorize?${localeParams}`,
+			{ headers: { "Accept-Language": "en-US,en;q=0.9" } },
+		);
+		const overrideHtml = await overridePage.text();
+		assert.match(overrideHtml, /<html lang="id">/);
+		assert.match(overrideHtml, /Izinkan akses/);
+		localeParams.delete("lang");
+
 		const unauthorizedMcp = await fetch(`${base}/mcp`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },

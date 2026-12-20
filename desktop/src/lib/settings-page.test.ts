@@ -83,6 +83,26 @@ describe("SettingsPage", () => {
 		expect(body).toContain("Hapus BPS key");
 	});
 
+	it("renders local dev Worker metadata without dash placeholders", () => {
+		const { body } = renderSettings(
+			appInfo({
+				sync_url: "http://127.0.0.1:8787",
+				mcp_url: "http://127.0.0.1:8787/mcp",
+				oauth_url: "http://127.0.0.1:8787/oauth/authorize",
+				owner_password: "dev-owner",
+				account_id: null,
+				database_id: null,
+				script_name: "open-fmcg",
+				subdomain: "127.0.0.1:8787",
+			}),
+		);
+		expect(body).toContain("open-fmcg");
+		expect(body).toContain("127.0.0.1:8787");
+		expect(body).toContain("Mode lokal (dev)");
+		expect(body).toContain("D1 lokal (Wrangler)");
+		expect(body).toContain("dev-owner");
+	});
+
 	it("renders model download action when the model is missing", () => {
 		const { body } = renderSettings(
 			appInfo({ model_present: false, model_path: "/tmp/missing.onnx" }),

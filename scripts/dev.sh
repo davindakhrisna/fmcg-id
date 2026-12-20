@@ -157,6 +157,7 @@ fi
 
 export OPEN_FMCG_SYNC_URL="$SYNC_URL"
 export OPEN_FMCG_SYNC_TOKEN="$SYNC_TOKEN"
+export OPEN_FMCG_OWNER_PASSWORD="$OWNER_PASSWORD"
 export OPEN_FMCG_ROOT="$ROOT"
 cd "$ROOT/desktop"
 npm run tauri dev

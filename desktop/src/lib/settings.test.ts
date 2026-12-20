@@ -1,3 +1,4 @@
+import { isLocalSyncUrl } from "./settings";
 import { describe, expect, it } from "vitest";
 import { t } from "./i18n";
 import {
@@ -64,5 +65,16 @@ describe("settings service state helpers", () => {
 			"-",
 		);
 		expect(resolveOwnerPassword(null, null)).toBe("-");
+	});
+});
+
+
+describe("isLocalSyncUrl", () => {
+	it("detects local Wrangler dev URLs only", () => {
+		expect(isLocalSyncUrl("http://127.0.0.1:8787")).toBe(true);
+		expect(isLocalSyncUrl("http://localhost:8787")).toBe(true);
+		expect(isLocalSyncUrl("http://[::1]:8787")).toBe(true);
+		expect(isLocalSyncUrl("https://open-fmcg.arpeggio-gns.workers.dev")).toBe(false);
+		expect(isLocalSyncUrl(null)).toBe(false);
 	});
 });

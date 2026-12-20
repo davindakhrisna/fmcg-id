@@ -61,7 +61,7 @@ The cloud snapshot is read-only and capped at 300 series, 15,000 observations, a
 2. Open ChatGPT, then **Settings > Connectors** or **Apps > Advanced settings > Add custom connector**. Menu labels may differ by ChatGPT version.
 3. Paste the MCP URL as the server URL. If authentication is requested, choose **OAuth** or **Discover**.
 4. The browser opens the Open FMCG Worker login page.
-5. Enter the **Owner password** shown in Settings and approve access.
+5. Enter the **Owner password** shown in Settings and approve access. The OAuth page follows your browser language (Indonesian or English) and includes an ID/EN switch.
 6. Enable the connector, then test by asking ChatGPT to call `get_sync_status` and `list_series`.
 
 Available MCP tools:

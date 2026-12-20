@@ -1,6 +1,6 @@
 [package]
 name = "open-fmcg-desktop"
-version = "0.1.0"
+version = "0.1.1"
 description = "FMCG Indonesia local desktop analytics shell"
 edition = "2021"
 publish = false

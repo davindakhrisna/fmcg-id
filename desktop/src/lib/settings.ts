@@ -25,3 +25,8 @@ export function resolveOwnerPassword(
 ): string {
 	return result?.owner_password ?? info?.owner_password ?? "-";
 }
+
+export function isLocalSyncUrl(url: string | null | undefined): boolean {
+	if (!url) return false;
+	return /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/.test(url);
+}

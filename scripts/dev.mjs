@@ -278,6 +278,7 @@ if (mode === "web") {
 			...process.env,
 			OPEN_FMCG_SYNC_URL: syncUrl,
 			OPEN_FMCG_SYNC_TOKEN: syncToken,
+			OPEN_FMCG_OWNER_PASSWORD: ownerPassword,
 			OPEN_FMCG_ROOT: root,
 		},
 	});
