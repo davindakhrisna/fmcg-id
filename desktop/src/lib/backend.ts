@@ -34,6 +34,14 @@ export async function bootstrapLocalData(): Promise<BootstrapResult> {
 	return invoke<BootstrapResult>("bootstrap_data");
 }
 
+export async function saveBpsApiKey(apiKey: string): Promise<void> {
+	await invoke("save_bps_api_key", { apiKey });
+}
+
+export async function clearBpsApiKey(): Promise<void> {
+	await invoke("clear_bps_api_key");
+}
+
 export async function openExternalUrl(url: string): Promise<boolean> {
 	if (isTauriRuntime) {
 		await invoke<void>("open_url", { url });

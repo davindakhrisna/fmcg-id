@@ -16,8 +16,8 @@
 				"title": "Open FMCG: Lensa Pasar",
 				"width": 1440,
 				"height": 920,
-				"minWidth": 1100,
-				"minHeight": 720,
+				"minWidth": 360,
+				"minHeight": 600,
 				"resizable": true
 			}
 		],

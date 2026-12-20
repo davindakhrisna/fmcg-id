@@ -153,6 +153,8 @@ struct RuntimeConfig {
     subdomain: Option<String>,
     #[serde(default)]
     desktop_id: Option<String>,
+    #[serde(default)]
+    bps_api_key: Option<String>,
     #[serde(default, skip_serializing)]
     cloudflare_api_token: Option<String>,
 }
@@ -791,6 +793,10 @@ fn get_app_info(app: tauri::AppHandle) -> Value {
         "script_name": config.script_name,
         "subdomain": config.subdomain,
         "api_token_saved": api_token_saved,
+        "bps_key_saved": config
+            .bps_api_key
+            .as_ref()
+            .is_some_and(|value| !value.trim().is_empty()),
         "model_path": model_path().display().to_string(),
         "model_present": model_present(),
         "desktop_id": desktop_id(),
@@ -1031,6 +1037,7 @@ fn provision_cloud(
         script_name: Some(result.script_name.clone()),
         subdomain: Some(result.subdomain.clone()),
         desktop_id: Some(desktop_id()),
+        bps_api_key: existing.bps_api_key.clone(),
         cloudflare_api_token: None,
     };
     save_config(&config)?;
@@ -1047,6 +1054,36 @@ fn provision_cloud(
         "script_name": result.script_name,
         "subdomain": result.subdomain,
     }))
+}
+
+#[tauri::command]
+async fn save_bps_api_key(api_key: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = api_key.trim();
+        if trimmed.is_empty() {
+            return Err("BPS API key tidak boleh kosong".to_string());
+        }
+        if trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+            return Err("format BPS API key tidak valid".to_string());
+        }
+        let mut config = load_config();
+        config.bps_api_key = Some(trimmed.to_string());
+        save_config(&config)?;
+        Ok(json!({ "saved": true }))
+    })
+    .await
+    .map_err(|error| format!("task simpan BPS key gagal: {error}"))?
+}
+
+#[tauri::command]
+async fn clear_bps_api_key() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut config = load_config();
+        config.bps_api_key = None;
+        save_config(&config)
+    })
+    .await
+    .map_err(|error| format!("task hapus BPS key gagal: {error}"))?
 }
 
 #[tauri::command]
@@ -1099,8 +1136,10 @@ async fn cloud_disconnect() -> Result<(), String> {
         if let Ok(mut guard) = SESSION_API_TOKEN.lock() {
             *guard = None;
         }
+        let existing = load_config();
         let config = RuntimeConfig {
             desktop_id: Some(desktop_id()),
+            bps_api_key: existing.bps_api_key,
             ..RuntimeConfig::default()
         };
         save_config(&config)
@@ -1537,6 +1576,8 @@ fn main() {
             bootstrap_data,
             fetch_model,
             get_model_download_status,
+            save_bps_api_key,
+            clear_bps_api_key,
             cloud_setup,
             cloud_redeploy,
             cloud_disconnect,
@@ -1885,6 +1926,17 @@ mod tests {
         assert!(!text.contains("cloudflare_api_token"));
         assert!(!text.contains("cf-secret-token"));
         assert!(text.contains("desktop-test"));
+    }
+
+    #[test]
+    fn runtime_config_serializes_bps_api_key() {
+        let config = RuntimeConfig {
+            bps_api_key: Some("bps-test-key".to_string()),
+            ..RuntimeConfig::default()
+        };
+        let text = serde_json::to_string(&config).expect("serialize config");
+        assert!(text.contains("bps_api_key"));
+        assert!(text.contains("bps-test-key"));
     }
 
     #[test]

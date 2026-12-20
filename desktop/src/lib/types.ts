@@ -67,6 +67,7 @@ export interface AppInfo {
 	script_name?: string | null;
 	subdomain?: string | null;
 	api_token_saved: boolean;
+	bps_key_saved?: boolean;
 	model_path: string;
 	model_present: boolean;
 	desktop_id: string;

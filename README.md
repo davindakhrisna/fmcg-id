@@ -37,6 +37,28 @@ Sumber data nyata yang sudah tersedia di sidecar:
 | A, B, C | CSV resmi atau ekspor vendor | `uv run open-fmcg-ingest csv --file data.csv --series-id ... --calendar trading` | Wajib mencatat `--source` yang jujur; dipakai untuk data BPS, BI, BEI, atau data permintaan |
 | C | Halaman produk publik berformat JSON-LD | `uv run open-fmcg-ingest sku --watchlist watchlist.json` | Scrape harga satu titik per hari dari URL watchlist yang kamu tentukan. Untuk volume penjualan atau realtime penuh dibutuhkan API resmi marketplace atau layanan scraping berbayar |
 
+Format `watchlist.json` untuk SKU ritel:
+
+```json
+[
+  {
+    "series_id": "c:sku:indomie-goreng-85g",
+    "title": "Indomie Goreng 85g",
+    "unit": "IDR/pcs",
+    "url": "https://toko.example.id/produk/indomie-goreng-85g",
+    "category": "makanan & minuman"
+  }
+]
+```
+
+Syarat URL SKU:
+
+- halaman detail produk publik, bukan halaman pencarian, tidak butuh login atau langganan
+- HTML menyertakan JSON-LD `schema.org/Product` dengan `offers.price` atau `price`
+- satu URL untuk satu SKU dan satuan harga yang konsisten (`IDR/pcs`, `IDR/botol`, `IDR/pack`, `IDR/karton`, `IDR/kg`, `IDR/liter`)
+- `series_id` wajib diawali `c:sku:`, maksimal 100 entri per watchlist
+- scrape hanya mengambil harga saat ini. Riwayat terbentuk dari ingest berulang tiap hari; URL tidak memberi harga historis atau jumlah terjual.
+
 Data demo tetap bisa dibuat hanya lewat perintah eksplisit `uv run open-fmcg-seed` dan selalu ditandai `(sample)` atau `(seed demo)`.
 
 ### Menambah seri demand
@@ -162,7 +184,7 @@ Token Cloudflare tidak lagi disimpan ke `config.json`. Token hanya disimpan di m
 
 ### Data resmi BPS, BI, BEI, dan marketplace
 
-- **BPS Web API**: dibutuhkan `BPS_API_KEY` dari `https://webapi.bps.go.id/developer/` untuk menarik seri resmi seperti IPR, Survei Konsumen, dan inflasi secara otomatis. Konektor BPS otomatis belum disertakan; sementara gunakan `open-fmcg-ingest csv` dengan data resmi yang diunduh dari BPS/BI.
+- **BPS Web API**: key gratis dari `https://webapi.bps.go.id/developer/`. Buka Settings, bagian `BPS Web API key`, tempel key, lalu klik `Simpan BPS key`. Key disimpan di `config.json` lokal dengan mode 0600 di Unix dan dibersihkan oleh tombol `Hapus BPS key`. Konektor ingest BPS otomatis belum memakai key ini; sementara gunakan `open-fmcg-ingest csv` dengan data resmi BPS/BI.
 - **Marketplace (Shopee, Tokopedia, dan lainnya)**: scrape JSON-LD publik tidak membutuhkan key untuk halaman yang mengizinkan, tetapi harga realtime, riwayat historis, dan volume penjualan membutuhkan API resmi partner/affiliate atau layanan scraping berbayar. Secrets yang perlu disiapkan bila konektor tersebut diaktifkan:
   - `SHOPEE_AFFILIATE_APP_ID`, `SHOPEE_AFFILIATE_APP_SECRET`
   - `TOKOPEDIA_CLIENT_ID`, `TOKOPEDIA_CLIENT_SECRET`
@@ -174,8 +196,10 @@ Token Cloudflare tidak lagi disimpan ke `config.json`. Token hanya disimpan di m
 
 Installer Windows dan macOS saat ini belum ditandatangani. Jika sertifikat tersedia, secrets CI yang dibutuhkan:
 
-- Windows: `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD`
-- macOS: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_SPECIFIC_PASSWORD`
+- Windows: `WINDOWS_CERTIFICATE` (base64 file `.pfx`), `WINDOWS_CERTIFICATE_PASSWORD`
+- macOS: `APPLE_CERTIFICATE` (base64 file `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` opsional, `APPLE_ID`, `APPLE_PASSWORD` (app-specific password), `APPLE_TEAM_ID`
+
+Workflow release sudah membaca secrets tersebut secara otomatis. Jika `WINDOWS_CERTIFICATE` diisi, workflow mengimpor sertifikat ke store Windows dan `make-release-config.mjs` menulis `certificateThumbprint`, `digestAlgorithm`, dan `timestampUrl` ke config Tauri. Jika secrets macOS diisi, Tauri menandatangani dan menotarize DMG. Tanpa secrets, installer tetap dibangun unsigned dan workflow mencetak bahwa signing dilewati. Sertifikat dan private key tidak boleh di-commit ke repo.
 
 Status ini tercatat di issue #4.
 

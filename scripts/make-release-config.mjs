@@ -29,6 +29,20 @@ const merged = {
 	version,
 	bundle: { ...base.bundle, ...release.bundle },
 };
+const windowsThumbprint = process.env.WINDOWS_CERTIFICATE_THUMBPRINT?.trim();
+if (windowsThumbprint) {
+	merged.bundle = {
+		...merged.bundle,
+		windows: {
+			...(merged.bundle.windows ?? {}),
+			certificateThumbprint: windowsThumbprint,
+			digestAlgorithm: process.env.WINDOWS_CERTIFICATE_DIGEST?.trim() || "sha256",
+			timestampUrl:
+				process.env.WINDOWS_TIMESTAMP_URL?.trim() ||
+				"http://timestamp.digicert.com",
+		},
+	};
+}
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, `${JSON.stringify(merged, null, "\t")}\n`);
 console.log(`release config -> ${out} (version ${version})`);

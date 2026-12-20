@@ -51,6 +51,25 @@ const messages: Record<Locale, Record<string, string>> = {
 		"settings.desktopId": "Desktop ID",
 		"settings.language": "Bahasa",
 		"settings.languageValue": "Indonesia",
+		"settings.bpsTitle": "BPS Web API key",
+		"settings.bpsSubtitle":
+			"Key gratis untuk konektor data resmi BPS (IPR, Survei Konsumen, inflasi) di masa berikutnya.",
+		"settings.bpsSaved": "Tersimpan",
+		"settings.bpsMissing": "Belum diisi",
+		"settings.bpsLabel": "BPS API key",
+		"settings.bpsPlaceholder": "Tempel BPS Web API key",
+		"settings.bpsPlaceholderSaved": "Key tersimpan. Isi untuk mengganti",
+		"settings.bpsSave": "Simpan BPS key",
+		"settings.bpsSaving": "Menyimpan BPS key...",
+		"settings.bpsClear": "Hapus BPS key",
+		"settings.bpsSavedNote": "BPS API key tersimpan di config lokal perangkat ini.",
+		"settings.bpsClearedNote": "BPS API key dihapus dari perangkat ini.",
+		"settings.bpsSaveFailed": "Gagal menyimpan BPS key: {message}",
+		"settings.bpsClearFailed": "Gagal menghapus BPS key: {message}",
+		"settings.bpsHint":
+			"Key disimpan di config.json lokal dengan mode 0600 di Unix dan tidak dikirim ke Cloudflare. Konektor ingest BPS otomatis belum memakai key ini; gunakan CSV resmi sementara.",
+		"settings.bpsPreviewHint":
+			"BPS API key dapat disimpan di aplikasi desktop Tauri.",
 		"settings.runtimePreviewHint":
 			"Runtime lokal hanya tersedia di aplikasi desktop Tauri. Jalankan bash scripts/dev.sh tauri atau npm run tauri dev.",
 		"settings.sidecarDevHint":
@@ -377,6 +396,25 @@ const messages: Record<Locale, Record<string, string>> = {
 		"settings.desktopId": "Desktop ID",
 		"settings.language": "Language",
 		"settings.languageValue": "English",
+		"settings.bpsTitle": "BPS Web API key",
+		"settings.bpsSubtitle":
+			"Free key for official BPS data connectors (IPR, Consumer Confidence, inflation) in the next step.",
+		"settings.bpsSaved": "Saved",
+		"settings.bpsMissing": "Not set",
+		"settings.bpsLabel": "BPS API key",
+		"settings.bpsPlaceholder": "Paste BPS Web API key",
+		"settings.bpsPlaceholderSaved": "Key saved. Enter a new value to replace",
+		"settings.bpsSave": "Save BPS key",
+		"settings.bpsSaving": "Saving BPS key...",
+		"settings.bpsClear": "Clear BPS key",
+		"settings.bpsSavedNote": "BPS API key is saved in this device local config.",
+		"settings.bpsClearedNote": "BPS API key removed from this device.",
+		"settings.bpsSaveFailed": "Failed to save BPS key: {message}",
+		"settings.bpsClearFailed": "Failed to clear BPS key: {message}",
+		"settings.bpsHint":
+			"The key is stored in local config.json with 0600 mode on Unix and is not sent to Cloudflare. The automatic BPS ingest connector does not consume this key yet; use official CSV in the meantime.",
+		"settings.bpsPreviewHint":
+			"BPS API key can be saved in the Tauri desktop app.",
 		"settings.runtimePreviewHint":
 			"Local runtime is only available in the Tauri desktop app. Run bash scripts/dev.sh tauri or npm run tauri dev.",
 		"settings.sidecarDevHint":

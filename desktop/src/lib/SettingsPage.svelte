@@ -1,5 +1,9 @@
 <script lang="ts">
-import { openExternalUrl } from "../lib/backend";
+import {
+	clearBpsApiKey,
+	openExternalUrl,
+	saveBpsApiKey,
+} from "../lib/backend";
 import { formatTimestampWib } from "../lib/format";
 import { type Locale, t } from "../lib/i18n";
 import {
@@ -55,6 +59,14 @@ let confirmDisconnect = $state(false);
 let copiedField = $state<string | null>(null);
 let copyError = $state<string | null>(null);
 let externalError = $state<string | null>(null);
+let bpsKey = $state("");
+let bpsBusy = $state(false);
+let bpsSavedOverride = $state<boolean | null>(null);
+let bpsSaved = $derived(
+	bpsSavedOverride ?? Boolean(appInfo?.bps_key_saved),
+);
+let bpsNotice = $state<string | null>(null);
+let bpsError = $state<string | null>(null);
 
 $effect(() => {
 	if (cloudSetupResult) {
@@ -77,6 +89,47 @@ let modelPct = $derived(
 let modelMb = $derived(
 	modelProgress ? Math.round(modelProgress.bytes / 1_048_576) : null,
 );
+
+async function saveBps(event: SubmitEvent) {
+	event.preventDefault();
+	if (!isTauri || bpsBusy) return;
+	const trimmed = bpsKey.trim();
+	if (!trimmed) return;
+	bpsBusy = true;
+	bpsNotice = null;
+	bpsError = null;
+	try {
+		await saveBpsApiKey(trimmed);
+		bpsSavedOverride = true;
+		bpsKey = "";
+		bpsNotice = t(locale, "settings.bpsSavedNote");
+	} catch (error) {
+		bpsError = t(locale, "settings.bpsSaveFailed", {
+			message: error instanceof Error ? error.message : String(error),
+		});
+	} finally {
+		bpsBusy = false;
+	}
+}
+
+async function clearBps() {
+	if (!isTauri || bpsBusy) return;
+	bpsBusy = true;
+	bpsNotice = null;
+	bpsError = null;
+	try {
+		await clearBpsApiKey();
+		bpsSavedOverride = false;
+		bpsKey = "";
+		bpsNotice = t(locale, "settings.bpsClearedNote");
+	} catch (error) {
+		bpsError = t(locale, "settings.bpsClearFailed", {
+			message: error instanceof Error ? error.message : String(error),
+		});
+	} finally {
+		bpsBusy = false;
+	}
+}
 
 async function openTokenPage() {
 	externalError = null;
@@ -356,6 +409,65 @@ async function copyValue(field: string, value: string | null | undefined) {
 			{#if error}
 				<p class="error" role="alert">{error}</p>
 			{/if}
+
+			<div class="bps-block">
+				<div class="section-head compact">
+					<div>
+						<h3 class="panel-title">{t(locale, "settings.bpsTitle")}</h3>
+						<p class="hint">{t(locale, "settings.bpsSubtitle")}</p>
+					</div>
+					<span class={["state-tag mono", bpsSaved ? "online" : "unconfigured"]}>
+						{bpsSaved
+							? t(locale, "settings.bpsSaved")
+							: t(locale, "settings.bpsMissing")}
+					</span>
+				</div>
+				<form class="bps-form" onsubmit={saveBps}>
+					<label>
+						<span>{t(locale, "settings.bpsLabel")}</span>
+						<input
+							type="password"
+							autocomplete="off"
+							bind:value={bpsKey}
+							placeholder={bpsSaved
+								? t(locale, "settings.bpsPlaceholderSaved")
+								: t(locale, "settings.bpsPlaceholder")}
+							disabled={bpsBusy || !isTauri}
+						/>
+					</label>
+					<div class="bps-actions">
+						<button
+							type="submit"
+							class="btn primary"
+							disabled={bpsBusy || !isTauri || bpsKey.trim().length === 0}
+						>
+							{bpsBusy
+								? t(locale, "settings.bpsSaving")
+								: t(locale, "settings.bpsSave")}
+						</button>
+						{#if bpsSaved}
+							<button
+								type="button"
+								class="btn ghost danger"
+								disabled={bpsBusy || !isTauri}
+								onclick={() => void clearBps()}
+							>
+								{t(locale, "settings.bpsClear")}
+							</button>
+						{/if}
+					</div>
+				</form>
+				{#if !isTauri}
+					<p class="hint" role="status">{t(locale, "settings.bpsPreviewHint")}</p>
+				{/if}
+				<p class="hint">{t(locale, "settings.bpsHint")}</p>
+				{#if bpsNotice}
+					<p class="notice" role="status">{bpsNotice}</p>
+				{/if}
+				{#if bpsError}
+					<p class="error" role="alert">{bpsError}</p>
+				{/if}
+			</div>
 		</section>
 
 		<aside class="side-column">
@@ -631,6 +743,39 @@ async function copyValue(field: string, value: string | null | undefined) {
 	}
 
 	.confirm-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+	}
+
+	.bps-block {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+		padding-top: 14px;
+		border-top: 1px solid var(--line-soft);
+	}
+
+	.bps-form {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+
+	.bps-form label {
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+	}
+
+	.bps-form label > span {
+		font-family: var(--mono);
+		font-size: 11px;
+		line-height: 1.2;
+		color: var(--muted);
+	}
+
+	.bps-actions {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 8px;

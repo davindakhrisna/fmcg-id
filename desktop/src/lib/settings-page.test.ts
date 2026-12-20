@@ -67,6 +67,14 @@ describe("SettingsPage", () => {
 		expect(body).not.toContain("Deploy Worker ke Cloudflare");
 	});
 
+	it("renders the BPS API key form in Settings", () => {
+		const { body } = renderSettings(appInfo({ bps_key_saved: true }));
+		expect(body).toContain("BPS Web API key");
+		expect(body).toContain("BPS API key");
+		expect(body).toContain("Simpan BPS key");
+		expect(body).toContain("Hapus BPS key");
+	});
+
 	it("renders model download action when the model is missing", () => {
 		const { body } = renderSettings(
 			appInfo({ model_present: false, model_path: "/tmp/missing.onnx" }),
