@@ -86,7 +86,7 @@ Read tools inspect the cloud snapshot. SKU watchlist write tools update the clou
 
 ## Step 6: manage the SKU watchlist
 
-In **Data > SKU Watchlist**, add public product page URLs that contain JSON-LD `Product` with a price. Pick `makanan & minuman`, `kecantikan`, `kesehatan`, or `ibu & bayi`. All four categories are seeded by default and every entry can be removed. Click **Fetch SKU prices** to scrape current prices into lens C.
+In **Data > SKU Watchlist**, add public product page URLs that expose JSON-LD `Product` or product price metadata (`product:price:amount` / `og:price:amount`). Pick `makanan & minuman`, `kecantikan`, `kesehatan`, or `ibu & bayi`. All four categories are seeded by default and every entry can be removed. Click **Fetch SKU prices** to scrape current prices into lens C.
 
 ## Step 7: clean cache and storage
 

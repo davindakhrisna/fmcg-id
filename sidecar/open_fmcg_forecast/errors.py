@@ -36,6 +36,14 @@ class LocalizedFileNotFoundError(LocalizedError, FileNotFoundError):
     pass
 
 
+def error_text(error: BaseException) -> str:
+    if os.environ.get("OPEN_FMCG_ERROR_PROTOCOL") == "1" and isinstance(
+        error, LocalizedError
+    ):
+        return error.token()
+    return str(error)
+
+
 def report_error(command: str, error: BaseException) -> None:
     if os.environ.get("OPEN_FMCG_ERROR_PROTOCOL") == "1":
         if isinstance(error, LocalizedError):

@@ -10,6 +10,7 @@ import {
 } from "../lib/backend";
 import { categoryLabel, type Locale, t } from "../lib/i18n";
 import type { CsvImportInput, SkuWatchlistItem } from "../lib/types";
+import { localizeBackendError } from "./backend-error";
 import Select from "./Select.svelte";
 
 let {
@@ -289,7 +290,9 @@ async function handleIngestSku() {
 			summary.errors.length
 		) {
 			const first = summary.errors[0] as { error?: string };
-			skuError = first.error ? String(first.error) : null;
+			skuError = first.error
+				? localizeBackendError(String(first.error), locale)
+				: null;
 		}
 		await onRefreshData();
 	} catch (error) {

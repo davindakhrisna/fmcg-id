@@ -129,7 +129,7 @@ Browser access to `/mcp` is restricted by `ALLOWED_ORIGINS`; same-origin and req
 | `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD` | Release CI | Optional installer signing |
 | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Release CI | Optional macOS signing and notarization |
 
-Marketplace/affiliate credentials are not configured automatically. JSON-LD SKU scraping uses public product URLs and requires no key.
+Marketplace/affiliate credentials are not configured automatically. SKU scraping uses public product URLs with JSON-LD or price metadata and requires no key.
 
 ## Production checklist
 

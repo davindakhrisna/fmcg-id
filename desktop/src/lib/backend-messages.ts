@@ -183,7 +183,8 @@ export const backendMessages: Record<Locale, Record<string, string>> = {
 			"Respons SKU Watchlist dari Worker tidak valid: {error}",
 		"sku.priceInvalid": "Harga SKU tidak valid: {value}",
 		"sku.currencyUnsupported": "Mata uang SKU tidak didukung: {currency}",
-		"sku.priceNotFound": "Harga JSON-LD Product/offers tidak ditemukan.",
+		"sku.priceNotFound":
+			"Harga produk (JSON-LD atau metadata) tidak ditemukan.",
 		"sku.watchlistNotFound": "File SKU Watchlist tidak ditemukan: {path}",
 		"sku.watchlistInvalidJson": "File SKU Watchlist bukan JSON valid: {error}",
 		"sku.watchlistInvalid":
@@ -451,7 +452,7 @@ export const backendMessages: Record<Locale, Record<string, string>> = {
 			"Invalid SKU Watchlist response from Worker: {error}",
 		"sku.priceInvalid": "Invalid SKU price: {value}",
 		"sku.currencyUnsupported": "Unsupported SKU currency: {currency}",
-		"sku.priceNotFound": "Product/offers JSON-LD price not found.",
+		"sku.priceNotFound": "Product price (JSON-LD or metadata) not found.",
 		"sku.watchlistNotFound": "SKU Watchlist file not found: {path}",
 		"sku.watchlistInvalidJson": "SKU Watchlist file is not valid JSON: {error}",
 		"sku.watchlistInvalid":

@@ -14,6 +14,7 @@ from open_fmcg_forecast.ingest import (
     _parse_price,
     extract_jsonld_price,
     extract_pihps_temp_id,
+    extract_product_price,
     ingest_csv,
     ingest_financials,
     ingest_pihps,
@@ -260,6 +261,36 @@ def test_price_and_jsonld_extraction() -> None:
         extract_jsonld_price("<html><body>no price</body></html>")
 
 
+def test_product_price_falls_back_to_meta_tags() -> None:
+    meta_html = """
+    <html><head>
+      <meta property="product:price:amount" content="76100"/>
+      <meta property="product:price:currency" content="Rp"/>
+    </head></html>
+    """
+    assert extract_product_price(meta_html) == (76100.0, "Meta produk")
+
+    og_html = """
+    <meta content="15.900" property="og:price:amount">
+    <meta content="IDR" property="og:price:currency">
+    """
+    assert extract_product_price(og_html) == (15900.0, "Meta produk")
+
+    jsonld_html = """
+    <meta property="product:price:amount" content="1"/>
+    <script type="application/ld+json">
+    {"@type":"Product","offers":{"priceCurrency":"IDR","price":3500}}
+    </script>
+    """
+    assert extract_product_price(jsonld_html) == (3500.0, "JSON-LD harga")
+
+    usd_html = meta_html.replace('"Rp"', '"USD"')
+    with pytest.raises(ValueError, match="Unsupported currency"):
+        extract_product_price(usd_html)
+    with pytest.raises(ValueError, match="not found"):
+        extract_product_price("<html><body>no price</body></html>")
+
+
 def test_watchlist_and_sku_ingest_partial_success(tmp_path: Path) -> None:
     good_html = """
     <script type="application/ld+json">
@@ -368,6 +399,56 @@ def test_watchlist_and_sku_ingest_partial_success(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="invalid watchlist URL"):
         load_watchlist(bad_url)
+
+
+def test_ingest_sku_uses_meta_price_and_reports_error_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPEN_FMCG_ERROR_PROTOCOL", "1")
+    watchlist = tmp_path / "watchlist.json"
+    watchlist.write_text(
+        json.dumps(
+            [
+                {
+                    "series_id": "c:sku:meta",
+                    "title": "Meta SKU",
+                    "unit": "IDR/pcs",
+                    "url": "https://shop.example/meta",
+                    "category": "makanan & minuman",
+                },
+                {
+                    "series_id": "c:sku:blocked",
+                    "title": "Blocked SKU",
+                    "unit": "IDR/pcs",
+                    "url": "https://shop.example/blocked",
+                    "category": "makanan & minuman",
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    meta_html = b"""
+    <meta property="product:price:amount" content="76100"/>
+    <meta property="product:price:currency" content="Rp"/>
+    """
+    fetcher = FakeFetcher(
+        {"meta": meta_html, "blocked": b"<html><body>no price</body></html>"}
+    )
+    db_path = tmp_path / "open-fmcg.duckdb"
+    summary = ingest_sku(db_path, watchlist, fetcher=fetcher, as_of=date(2026, 12, 20))
+    assert summary["series"] == 1
+    assert summary["failed"] == 1
+    assert summary["errors"][0]["series_id"] == "c:sku:blocked"
+    raw_error = str(summary["errors"][0]["error"])
+    assert raw_error.startswith("openfmcg-error-v1:")
+    assert '"code":"sku.priceNotFound"' in raw_error
+    conn = duckdb.connect(str(db_path), read_only=True)
+    try:
+        assert conn.execute(
+            "SELECT source FROM series WHERE id = 'c:sku:meta'"
+        ).fetchone() == ("Meta produk | shop.example",)
+    finally:
+        conn.close()
 
 
 def test_ingest_cli_exit_codes(tmp_path: Path, capsys) -> None:

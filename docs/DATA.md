@@ -29,7 +29,7 @@ Run commands from `sidecar/`.
 | A, B | Yahoo Finance | `uv run open-fmcg-ingest yahoo --range 10y` | IDX FMCG stock prices, global commodities, and USD/IDR. Secondary market-data source |
 | B | IDNFinancials | `uv run open-fmcg-ingest financials` | Scrapes quarterly revenue and net profit summaries for ICBP, INDF, UNVR, MYOR, KLBF. Secondary source because idx.co.id blocks automated access with Cloudflare |
 | A, B, C | Official CSV or vendor export | `uv run open-fmcg-ingest csv --file data.csv ...` | Requires explicit honest `--source` |
-| C | Public product pages with JSON-LD | `uv run open-fmcg-ingest sku --watchlist watchlist.json` | Current price snapshot per run; history builds from repeated runs |
+| C | Public product pages with JSON-LD or price metadata | `uv run open-fmcg-ingest sku --watchlist watchlist.json` | Current price snapshot per run; history builds from repeated runs |
 
 ### PIHPS Bank Indonesia
 
@@ -85,7 +85,7 @@ CSV files must contain `ts` (`YYYY-MM-DD`) and `value` columns. Series IDs must 
 Requirements:
 
 - Public product detail page, not a search page, with no login or subscription
-- HTML contains JSON-LD `schema.org/Product` with `offers.price` or `price`
+- HTML contains JSON-LD `schema.org/Product` with `offers.price` or `price`, or price metadata (`product:price:amount` / `og:price:amount`)
 - `series_id` starts with `c:sku:` and the watchlist has at most 100 entries
 - Consistent unit per URL: `IDR/pcs`, `IDR/botol`, `IDR/pack`, `IDR/karton`, `IDR/kg`, or `IDR/liter`
 - One snapshot per run. Historical prices require repeated ingestion; sold counts or GMV are not available from ordinary product pages

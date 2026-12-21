@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from html import unescape
+from html.parser import HTMLParser
 from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import Any, Literal
@@ -37,6 +38,7 @@ from .errors import (
     LocalizedRuntimeError,
     LocalizedTypeError,
     LocalizedValueError,
+    error_text,
     report_error,
 )
 from .seed import SCHEMA_SQL
@@ -909,6 +911,56 @@ def extract_jsonld_price(html: str) -> float:
     )
 
 
+PRODUCT_PRICE_META_KEYS = ("product:price:amount", "og:price:amount")
+PRODUCT_CURRENCY_META_KEYS = ("product:price:currency", "og:price:currency")
+
+
+class _ProductMetaParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.amount: str | None = None
+        self.currency: str | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "meta":
+            return
+        values = {key.lower(): (value or "") for key, value in attrs}
+        key = (values.get("property") or values.get("name") or "").strip().lower()
+        content = values.get("content", "").strip()
+        if not content:
+            return
+        if self.amount is None and key in PRODUCT_PRICE_META_KEYS:
+            self.amount = content
+        elif self.currency is None and key in PRODUCT_CURRENCY_META_KEYS:
+            self.currency = content
+
+
+def extract_meta_price(html: str) -> float:
+    parser = _ProductMetaParser()
+    parser.feed(html)
+    parser.close()
+    if not parser.amount:
+        raise LocalizedValueError(
+            "sku.priceNotFound", "Product price metadata not found"
+        )
+    if parser.currency and parser.currency.upper() not in ("IDR", "RP"):
+        raise LocalizedValueError(
+            "sku.currencyUnsupported",
+            f"Unsupported currency: {parser.currency}",
+            currency=parser.currency,
+        )
+    return _parse_price(parser.amount)
+
+
+def extract_product_price(html: str) -> tuple[float, str]:
+    try:
+        return extract_jsonld_price(html), "JSON-LD harga"
+    except LocalizedValueError as error:
+        if error.code != "sku.priceNotFound":
+            raise
+    return extract_meta_price(html), "Meta produk"
+
+
 def load_watchlist(watchlist_path: Path) -> list[dict[str, str]]:
     if not watchlist_path.is_file():
         raise LocalizedFileNotFoundError(
@@ -1022,11 +1074,11 @@ def ingest_sku(
     for entry in entries:
         try:
             html = client.fetch(entry["url"]).decode("utf-8", errors="replace")
-            price = extract_jsonld_price(html)
+            price, price_source = extract_product_price(html)
             host = urlparse(entry["url"]).netloc
-            source = _require_text(f"JSON-LD harga | {host}", "source", 200)
+            source = _require_text(f"{price_source} | {host}", "source", 200)
         except (RuntimeError, ValueError, TypeError, OSError) as error:
-            errors.append({"series_id": entry["series_id"], "error": str(error)})
+            errors.append({"series_id": entry["series_id"], "error": error_text(error)})
             continue
         meta = {
             "id": entry["series_id"],
@@ -1903,7 +1955,7 @@ def _date_arg(value: str) -> date:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="open-fmcg-ingest",
-        description="Ingest data pasar nyata ke DuckDB lokal (Yahoo Finance, CSV, watchlist JSON-LD).",
+        description="Ingest data pasar nyata ke DuckDB lokal (Yahoo Finance, CSV, watchlist SKU).",
         epilog=(
             "CSV wajib memiliki kolom ts (YYYY-MM-DD) dan value; series_id harus diawali "
             "'a:'/'b:'/'c:' sesuai lensa. Watchlist adalah JSON array objek dengan field "
@@ -1938,7 +1990,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Kalender annualisasi: trading (252) atau calendar (365).",
     )
 
-    sku = subparsers.add_parser("sku", help="Scrape harga SKU dari watchlist JSON-LD")
+    sku = subparsers.add_parser(
+        "sku", help="Scrape harga SKU dari watchlist JSON-LD/metadata"
+    )
     sku.add_argument("--db", type=Path, default=default_db_path())
     sku.add_argument("--watchlist", type=Path, required=True)
     sku.add_argument("--date", type=_date_arg, default=None)

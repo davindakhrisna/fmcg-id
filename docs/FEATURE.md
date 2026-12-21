@@ -24,7 +24,7 @@ Python sidecar (sidecar/, uv)
   ├─ open-fmcg-seed         deterministic 3-lens sample dataset (development only)
   ├─ open-fmcg-init         schema creation + real seed snapshot import
   ├─ open-fmcg-snapshot     compact cloud snapshot / full dashboard JSON
-  ├─ open-fmcg-ingest       PIHPS, Google Trends, Yahoo Finance, IDNFinancials financials, CSV import, JSON-LD SKU watchlist
+  ├─ open-fmcg-ingest       PIHPS, Google Trends, Yahoo Finance, IDNFinancials financials, CSV import, SKU watchlist
   ├─ open-fmcg-fetch-model  pinned download + SHA-256 verification
   └─ open-fmcg-backup       Parquet export/import with atomic staging swap
 ```
@@ -91,7 +91,7 @@ Python sidecar (sidecar/, uv)
 | --- | --- | --- |
 | A | PIHPS Bank Indonesia food prices, Google Trends search proxies, macro (BPS CSV, inflation/IPR/consumer), global commodities and USD/IDR | daily + monthly |
 | B | IDX FMCG stocks (`ICBP`, `INDF`, `UNVR`, `MYOR`, `KLBF`) + quarterly financials from IDNFinancials | daily + quarterly |
-| C | Marketplace/retail SKU watchlist from public JSON-LD product pages | daily |
+| C | Marketplace/retail SKU watchlist from public product pages with JSON-LD or price metadata | daily |
 
 Frequencies are never mixed in one series, chart, or forecast input.
 
@@ -123,7 +123,7 @@ On every desktop launch the app runs PIHPS, Google Trends, Yahoo Finance, IDNFin
 - `open-fmcg-ingest financials`: quarterly revenue and net profit for ICBP, INDF, UNVR, MYOR, KLBF from IDNFinancials. Secondary source; upserts recent quarters and converts million IDR to billion IDR.
 - `open-fmcg-ingest yahoo`: 10y daily adjusted close for 9 default symbols (5 IDX tickers, USD/IDR, wheat, sugar, coffee, CPO proxy). Full replacement per series; removes sample rows and stale forecasts.
 - `open-fmcg-ingest csv`: columns `ts,value`; validates period alignment and limits; full replacement per series.
-- `open-fmcg-ingest sku`: JSON-LD `Product/offers` price extraction from a watchlist JSON (max 100 entries, `c:sku:` prefix); rate-limited per host; partial failures reported and exit 1.
+- `open-fmcg-ingest sku`: JSON-LD `Product/offers` or product price metadata (`product:price:amount` / `og:price:amount`) extraction from a watchlist JSON (max 100 entries, `c:sku:` prefix); rate-limited per host; partial failures reported and exit 1.
 - Series metadata validation mirrors Worker limits; lens prefixes (`a:`, `b:`, `c:`) and existing lens/frequency are enforced.
 
 ## OAuth & MCP
@@ -161,8 +161,8 @@ nix develop -c bash -c 'cd desktop && npx tauri build --debug --no-bundle'
 ## Tests
 
 - `worker/scripts/e2e.mjs`: chunked sync/validation/isolation/supersede, OAuth PKCE/resource/scope/revocation/family reuse, MCP tools/protocol/origin/body limits, CORS, login lockout.
-- `sidecar/tests/`: 79 pytest tests covering model integrity/real ONNX accuracy, forecast validation ordering, dates/trading days/short series, seed import/rollback/force, real TimesFM accuracy gate, snapshot compaction/preflight, ingestion (PIHPS, BPS, Google Trends, Yahoo, IDNFinancials, CSV, SKU), calendar, backup restore/rollback, DB retries, CLI, structured error protocol, and design/branding/docs contract.
-- `desktop/src/lib/*.test.ts`: 58 vitest tests covering chart event bucketing, horizon events, period math, series summary, sparklines, cloud freshness states, analysis metrics (1Y change, volatility, margins, sorting), demand categories/themes/period growth, CSV escaping/export builders, export naming, settings/data page rendering, page width and runtime layout contracts, skeleton loading states, custom Select behavior, and structured backend error localization.
+- `sidecar/tests/`: 81 pytest tests covering model integrity/real ONNX accuracy, forecast validation ordering, dates/trading days/short series, seed import/rollback/force, real TimesFM accuracy gate, snapshot compaction/preflight, ingestion (PIHPS, BPS, Google Trends, Yahoo, IDNFinancials, CSV, SKU JSON-LD/metadata), calendar, backup restore/rollback, DB retries, CLI, structured error protocol, and design/branding/docs contract.
+- `desktop/src/lib/*.test.ts`: 59 vitest tests covering chart event bucketing, horizon events, period math, series summary, sparklines, single-observation series list values, cloud freshness states, analysis metrics (1Y change, volatility, margins, sorting), demand categories/themes/period growth, CSV escaping/export builders, export naming, settings/data page rendering, page width and runtime layout contracts, skeleton loading states, custom Select behavior, and structured backend error localization.
 - `desktop/src-tauri/src/main.rs`, `cloudflare.rs`, and `maintenance.rs` tests: 38 Rust tests covering DuckDB queries, payload contract, bundled seed validation, cloud compaction, timeout + descendant kill, single-flight guard, export filename validation/collision, script/subdomain validation, D1 SQL splitting, BPS key config, update version comparison, cleanup safety, SKU watchlist validation/seeding/reconciliation, data migration version checks, Linux X11 fallback selection, structured backend errors, and OS credential vault fallback.
 
 ## Not yet done / user-side

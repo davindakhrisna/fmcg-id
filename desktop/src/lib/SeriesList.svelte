@@ -4,7 +4,7 @@ import {
 	sparklinePoints,
 	summarizeSeries,
 } from "../lib/data";
-import { formatPctChange, frequencyLabel } from "../lib/format";
+import { formatPctChange, formatValue, frequencyLabel } from "../lib/format";
 import { categoryLabel, type Locale, seriesTitle, t } from "../lib/i18n";
 import type { SeriesMeta } from "../lib/types";
 
@@ -30,6 +30,7 @@ let groups = $derived.by(() => {
 		Array<{
 			meta: SeriesMeta;
 			spark: string;
+			last: number | null;
 			delta: number | null;
 			freq: string;
 		}>
@@ -45,6 +46,7 @@ let groups = $derived.by(() => {
 		const row = {
 			meta,
 			spark,
+			last: summary?.last?.value ?? null,
 			delta: summary?.changePct ?? null,
 			freq: frequencyLabel(meta.frequency, locale),
 		};
@@ -76,26 +78,43 @@ let groups = $derived.by(() => {
 							</span>
 							<span class="row-side">
 								<svg viewBox="0 0 48 16" width="48" height="16" aria-hidden="true">
-									<polyline
-										points={row.spark}
-										fill="none"
-										stroke={row.meta.id === selectedId ? accent : "#8a8a8a"}
-										stroke-width="1.5"
-										stroke-linecap="square"
-										stroke-linejoin="miter"
-									/>
+									{#if row.spark}
+										<polyline
+											points={row.spark}
+											fill="none"
+											stroke={row.meta.id === selectedId ? accent : "#8a8a8a"}
+											stroke-width="1.5"
+											stroke-linecap="square"
+											stroke-linejoin="miter"
+										/>
+									{:else if row.last !== null}
+										<circle
+											cx="45"
+											cy="8"
+											r="2.5"
+											fill={row.meta.id === selectedId ? accent : "#8a8a8a"}
+										/>
+									{/if}
 								</svg>
-								<span
-									class={[
-										"delta",
-										{
-											up: row.delta !== null && row.delta > 0,
-											down: row.delta !== null && row.delta < 0,
-										},
-									]}
-								>
-									{row.delta === null ? "-" : formatPctChange(row.delta, locale)}
-								</span>
+								{#if row.delta !== null}
+									<span
+										class={[
+											"delta",
+											{
+												up: row.delta > 0,
+												down: row.delta < 0,
+											},
+										]}
+									>
+										{formatPctChange(row.delta, locale)}
+									</span>
+								{:else if row.last !== null}
+									<span class="delta last-value">
+										{formatValue(row.last, row.meta.unit, locale)}
+									</span>
+								{:else}
+									<span class="delta">-</span>
+								{/if}
 							</span>
 						</button>
 					</li>
